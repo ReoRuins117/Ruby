@@ -590,7 +590,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
         bool capture = board.isCapture(m), quiet = !capture && !promoOf(m);
         if (skipQuiets && quiet) continue;
         int piece = board.squares[fromSq(m)];
-        int hist = quiet ? quietScore(m, piece, ply) : 0;
+        int hist = quiet ? quietScore(m, piece, ply) : captureHistory[piece][toSq(m)][capturedType(m)];
         bool goodNoisy = !quiet && (m == ttMove || scores[i] >= SCORE_GOOD_NOISY);
 
         // Pruning: skip moves that are very unlikely to matter (never before one move is searched).
@@ -646,7 +646,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
             if (m == s->killers[0] || m == s->killers[1] || m == counter) r--;
             if (givesCheck) r--;
             if (ttCapture && quiet) r++;
-            if (quiet) r -= hist / tune::LmrHistDiv;
+            r -= quiet ? hist / tune::LmrHistDiv : hist / 5000;   // captures that usually work out: reduce less
             int d = std::clamp(newDepth - r, 1, std::max(newDepth, 1));
             score = -negamax(d, -alpha - 1, -alpha, ply + 1, true);
             if (score > alpha && d < newDepth) score = -negamax(newDepth, -alpha - 1, -alpha, ply + 1, !cutNode);
