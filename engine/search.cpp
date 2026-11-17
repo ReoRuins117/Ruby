@@ -622,6 +622,8 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
             } else if (sBeta >= beta) {
                 return sBeta;                              // several moves beat beta: cut now
             } else if (ttScore >= beta) {
+                extension = -2;                            // another move beats beta too: look less
+            } else if (cutNode) {
                 extension = -1;
             }
         }
