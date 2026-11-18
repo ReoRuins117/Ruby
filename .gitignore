@@ -24,3 +24,6 @@ __pycache__/
 config.json
 /engine/ruby_small_v*.bin
 /engine/ruby_v3ft.bin
+
+# Scratch build output (rebuild with goboscript, see scratch/README.md)
+/scratch/*.sb3
