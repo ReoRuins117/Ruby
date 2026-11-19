@@ -651,7 +651,12 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
             r -= quiet ? hist / tune::LmrHistDiv : hist / 5000;   // captures that usually work out: reduce less
             int d = std::clamp(newDepth - r, 1, std::max(newDepth, 1));
             score = -negamax(d, -alpha - 1, -alpha, ply + 1, true);
-            if (score > alpha && d < newDepth) score = -negamax(newDepth, -alpha - 1, -alpha, ply + 1, !cutNode);
+            if (score > alpha && d < newDepth) {
+                // The reduced search beat alpha. Far above the best so far: look one ply deeper;
+                // barely above it: one ply shallower is enough.
+                newDepth += (score > best + 40 + 2 * newDepth) - (score < best + 8);
+                if (d < newDepth) score = -negamax(newDepth, -alpha - 1, -alpha, ply + 1, !cutNode);
+            }
         } else if (!pvNode || moveCount > 1) {
             score = -negamax(newDepth, -alpha - 1, -alpha, ply + 1, !cutNode);
         }
