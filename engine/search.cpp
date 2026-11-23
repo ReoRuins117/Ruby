@@ -246,6 +246,10 @@ struct Worker {
     int16_t captureHistory[13][64][7];
     Move counterMoves[13][64];
     int16_t contHist[13][64][13][64];                     // [previous piece][its square][piece][square]
+    // Correction history: how far searches have found the static eval to be off, for positions with
+    // the same pawns and side to move. Stored in 1/256ths of a centipawn.
+    static constexpr int CORR_SIZE = 16384, CORR_GRAIN = 256, CORR_MAX = 32 * CORR_GRAIN;   // at most 32cp either way
+    int16_t pawnCorr[2][CORR_SIZE];
     Move pv[MAX_PLY + 1][MAX_PLY + 1];
     int pvLength[MAX_PLY + 1];
     uint64_t rootNodes[64][64];                           // nodes spent below each root move
@@ -257,6 +261,23 @@ struct Worker {
         std::memset(captureHistory, 0, sizeof(captureHistory));
         std::memset(counterMoves, 0, sizeof(counterMoves));
         std::memset(contHist, 0, sizeof(contHist));
+        std::memset(pawnCorr, 0, sizeof(pawnCorr));
+    }
+
+    int16_t& pawnCorrEntry() {
+        // Mix both sides' pawns so every pawn square affects the index (splitmix64's finaliser).
+        uint64_t k = board.pieces[WP] ^ board.pieces[BP] * 0x9E3779B97F4A7C15ull;
+        k = (k ^ (k >> 30)) * 0xBF58476D1CE4E5B9ull;
+        k = (k ^ (k >> 27)) * 0x94D049BB133111EBull;
+        return pawnCorr[board.side][(k ^ (k >> 31)) & (CORR_SIZE - 1)];
+    }
+    int correct(int raw) {
+        return std::clamp(raw + pawnCorrEntry() / CORR_GRAIN, -TB_BOUND + 1, TB_BOUND - 1);
+    }
+    void updateCorrection(int depth, int diff) {
+        int16_t& e = pawnCorrEntry();
+        int weight = std::min(depth + 1, 16) / 2 + 1;   // learn slowly: one search says little
+        e = int16_t(std::clamp((e * (256 - weight) + diff * CORR_GRAIN * weight) / 256, -CORR_MAX, CORR_MAX));
     }
 
     Stack* ss(int ply) { return &stackBase[ply + 4]; }
@@ -401,7 +422,7 @@ int Worker::qsearch(int alpha, int beta, int ply) {
     int best = -MATE, standPat = -MATE, rawEval = EVAL_NONE;
     if (!inCheck) {
         rawEval = hit && tt.eval != EVAL_NONE ? tt.eval : nnue::evaluate(board);
-        standPat = rawEval;
+        standPat = correct(rawEval);
         if (hit && (tt.bound & (ttScore > standPat ? BOUND_LOWER : BOUND_UPPER))) standPat = ttScore;
         if (standPat >= beta) {
             if (!hit) ttStore(board.hash, NO_MOVE, scoreToTable(standPat, ply), rawEval, 0, BOUND_LOWER, pvNode);
@@ -504,16 +525,16 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
     }
 
     // The position's own evaluation, before searching any moves.
-    int eval = EVAL_NONE;
+    int eval = EVAL_NONE, rawEval = EVAL_NONE;
     if (inCheck) {
         s->staticEval = EVAL_NONE;
     } else if (excluded) {
         eval = s->staticEval;                              // same position, worked out already
     } else {
-        int raw = ttHit && tt.eval != EVAL_NONE ? tt.eval : nnue::evaluate(board);
-        s->staticEval = eval = raw;
+        rawEval = ttHit && tt.eval != EVAL_NONE ? tt.eval : nnue::evaluate(board);
+        s->staticEval = eval = correct(rawEval);
         if (ttHit && (tt.bound & (ttScore > eval ? BOUND_LOWER : BOUND_UPPER))) eval = ttScore;
-        if (!ttHit) ttStore(board.hash, NO_MOVE, 0, raw, 0, BOUND_NONE, ttPv);
+        if (!ttHit) ttStore(board.hash, NO_MOVE, 0, rawEval, 0, BOUND_NONE, ttPv);
     }
     // Is our position better than two plies ago? If so, pruning can be bolder.
     bool improving = false;
@@ -563,7 +584,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
                 board.unmake();
                 if (stopped()) return 0;
                 if (v >= probBeta) {
-                    ttStore(board.hash, m, scoreToTable(v, ply), s->staticEval, depth - 3, BOUND_LOWER, ttPv);
+                    ttStore(board.hash, m, scoreToTable(v, ply), rawEval, depth - 3, BOUND_LOWER, ttPv);
                     return v;
                 }
             }
@@ -702,9 +723,15 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
         }
     }
 
+    int bound = best >= beta ? BOUND_LOWER : best > startAlpha ? BOUND_EXACT : BOUND_UPPER;
+    // Teach the correction history how far off the static eval was, when the result says so: a fail
+    // high only shows the eval was too low, a fail low only that it was too high.
+    if (!inCheck && !excluded && rawEval != EVAL_NONE && std::abs(best) < TB_BOUND
+        && (bestMove == NO_MOVE || (!board.isCapture(bestMove) && !promoOf(bestMove)))
+        && !(bound == BOUND_LOWER && best <= s->staticEval) && !(bound == BOUND_UPPER && best >= s->staticEval))
+        updateCorrection(depth, best - rawEval);
     if (!excluded)
-        ttStore(board.hash, bestMove, scoreToTable(best, ply), s->staticEval, depth,
-                best >= beta ? BOUND_LOWER : best > startAlpha ? BOUND_EXACT : BOUND_UPPER, ttPv);
+        ttStore(board.hash, bestMove, scoreToTable(best, ply), rawEval, depth, bound, ttPv);
     return best;
 }
 
