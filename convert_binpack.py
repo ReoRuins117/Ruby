@@ -398,7 +398,7 @@ def cmd_convert(a):
     settings = dict(file=os.path.basename(path), scale=a.scale, every=a.every, min_ply=a.min_ply, max_eval=a.max_eval)
     prog_path = os.path.join(out_dir, "progress.json")
     prog = json.load(open(prog_path)) if os.path.exists(prog_path) else {"files": {}, "kept": 0}
-    st = prog["files"].get(settings["file"], {"chunks_done": 0, "settings": settings})
+    st = prog["files"].get(settings["file"], {"chunks_done": a.start_chunk, "settings": settings})
     if st["settings"] != settings and not a.force:
         sys.exit(f"ERROR: {settings['file']} was started with other settings: {st['settings']}. Use --force.")
     offs = chunk_offsets(path)
@@ -427,6 +427,10 @@ def cmd_convert(a):
 
     # --chunk-step K converts every K-th chunk, which spreads a smaller sample over the whole file.
     picked = list(range(done, len(offs), a.chunk_step))
+    # --skip START:END:STEP leaves out chunks another folder already has (e.g. an earlier --chunk-step run).
+    for spec in a.skip:
+        lo, hi, step = (int(x) for x in spec.split(":"))
+        picked = [k for k in picked if not (lo <= k < hi and (k - lo) % step == 0)]
     jobs = [(path, *offs[k], a) for k in picked]
     i = done
     with mp.Pool(a.workers) as pool:
@@ -473,6 +477,9 @@ def main(argv=None):
     c.add_argument("--every", type=int, default=1, help="keep 1 in K positions (spreads data over more games)")
     c.add_argument("--max-positions", type=int, default=100_000_000)
     c.add_argument("--chunk-step", type=int, default=1, help="convert every K-th chunk only")
+    c.add_argument("--start-chunk", type=int, default=0, help="first chunk, for a file new to this folder")
+    c.add_argument("--skip", action="append", default=[], metavar="START:END:STEP",
+                   help="leave out chunks START, START+STEP, ... below END (already converted elsewhere)")
     c.add_argument("--workers", type=int, default=4)
     c.add_argument("--shard-size", type=int, default=1_000_000)
     c.add_argument("--out-dir", default=os.path.join(HERE, "parsed_bp"))
