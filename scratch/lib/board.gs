@@ -1,11 +1,12 @@
-# board.gs - position, move generation, make/unmake (a port of engine/board.cpp dst a mailbox board).
+# board.gs - position, move generation, make/unmake (a port of engine/board.cpp to a mailbox board).
 #
 # The hash is a sum of 46-bit keys rather than an XOR (Scratch has no bitwise operators): adding a
 # key when a piece arrives and subtracting it when the piece leaves gives the same order-free sum,
 # and at most ~36 keys keep it exact in Scratch's 53-bit numbers.
 #
 # Every put/remove also updates the classic evaluation's running sums, and during make() it
-# records which pieces changed so the network's first layer can be updated lazily (see nnue.gs).
+# records which pieces changed so the network's first layer can be updated lazily (see nnue256.gs
+# and nnue512.gs). pkey sums the pawns' keys, for the pawn correction history.
 
 list bd;
 list SQ64;
@@ -41,7 +42,11 @@ list DAW;
 list DAB;
 list DRW;
 list DRB;
+list DAK;
+list DRK;
+list U_pk;
 list AOK;
+list AOKB;
 list GONE;
 list GONE_LIST;
 list RAYSQ;
@@ -93,16 +98,17 @@ proc board_init {
     }
     zside = Z[793];
     delete U_hash; delete U_move; delete U_cap; delete U_cr; delete U_ep; delete U_half;
-    delete U_mgw; delete U_egw; delete U_mgb; delete U_egb; delete U_ph;
+    delete U_mgw; delete U_egw; delete U_mgb; delete U_egb; delete U_ph; delete U_pk;
     repeat HIST_MAX {
         add 0 to U_hash; add 0 to U_move; add 0 to U_cap; add 0 to U_cr; add 0 to U_ep; add 0 to U_half;
-        add 0 to U_mgw; add 0 to U_egw; add 0 to U_mgb; add 0 to U_egb; add 0 to U_ph;
+        add 0 to U_mgw; add 0 to U_egw; add 0 to U_mgb; add 0 to U_egb; add 0 to U_ph; add 0 to U_pk;
     }
-    delete DNA; delete DNR; delete AOK; delete DAW; delete DAB; delete DRW; delete DRB;
+    delete DNA; delete DNR; delete AOK; delete AOKB; delete DAW; delete DAB; delete DRW; delete DRB; delete DAK; delete DRK;
     repeat ACC_LEVELS + 2 {
-        add 0 to DNA; add 0 to DNR; add 0 to AOK;
+        add 0 to DNA; add 0 to DNR; add 0 to AOK; add 0 to AOKB;
         add 0 to DAW; add 0 to DAW; add 0 to DAB; add 0 to DAB;
         add 0 to DRW; add 0 to DRW; add 0 to DRB; add 0 to DRB;
+        add 0 to DAK; add 0 to DAK; add 0 to DRK; add 0 to DRK;
     }
     delete GONE; delete RAYSQ;
     repeat 120 { add 0 to GONE; }
@@ -119,8 +125,8 @@ proc clear_board {
     repeat 64 { bd[MBX[i]] = 0; i += 1; }
     i = 1;
     repeat 12 { cnt[i] = 0; i += 1; }
-    hash = 0; mgw = 0; egw = 0; mgb = 0; egb = 0; phase = 0;
-    tracking = 0; hp = 0; accTop = 0; AOK[1] = 0;
+    hash = 0; pkey = 0; mgw = 0; egw = 0; mgb = 0; egb = 0; phase = 0;
+    tracking = 0; hp = 0; acc_reset;
     cWK = 0; cWQ = 0; cBK = 0; cBQ = 0; cr = 0; ep = 0; half = 0; fullmove = 1; side = WHITE;
 }
 
@@ -211,6 +217,7 @@ proc put s, p {
     cnt[$p] += 1;
     local k = ($p - 1) * 120 + $s;
     hash += ZM[k];
+    if $p == 1 or $p == 7 { pkey += ZM[k]; }
     local fw = FW[k];
     local fb = FB[k];
     mgw += CL[fw + 1]; egw += CL[fw + 769];
@@ -218,7 +225,7 @@ proc put s, p {
     phase += PHW[$p];
     if tracking == 1 {
         local slot = accTop * 2 + DNA[accTop + 1] + 1;
-        DAW[slot] = fw; DAB[slot] = fb;
+        DAW[slot] = fw; DAB[slot] = fb; DAK[slot] = k;
         DNA[accTop + 1] += 1;
     }
 }
@@ -228,6 +235,7 @@ proc remove s {
     cnt[p] -= 1;
     local k = (p - 1) * 120 + $s;
     hash -= ZM[k];
+    if p == 1 or p == 7 { pkey -= ZM[k]; }
     local fw = FW[k];
     local fb = FB[k];
     mgw -= CL[fw + 1]; egw -= CL[fw + 769];
@@ -236,15 +244,24 @@ proc remove s {
     bd[$s] = 0;
     if tracking == 1 {
         local slot = accTop * 2 + DNR[accTop + 1] + 1;
-        DRW[slot] = fw; DRB[slot] = fb;
+        DRW[slot] = fw; DRB[slot] = fb; DRK[slot] = k;
         DNR[accTop + 1] += 1;
     }
+}
+
+# Forget every accumulator level: the next evaluation works the current position out from scratch.
+# AOK / AOKB: level n - 1 is up to date for white's / black's view (the 256 net uses AOK only).
+proc acc_reset {
+    accTop = 0;
+    AOK[1] = 0;
+    AOKB[1] = 0;
 }
 
 # A new, not yet calculated accumulator level for the position after a move (or a null move).
 proc push_acc {
     accTop += 1;
     AOK[accTop + 1] = 0;
+    AOKB[accTop + 1] = 0;
     DNA[accTop + 1] = 0;
     DNR[accTop + 1] = 0;
 }
@@ -258,7 +275,7 @@ proc make m {
     local t = PT[piece + 1];
     hp += 1;
     U_hash[hp] = hash; U_move[hp] = $m; U_cap[hp] = bd[dst]; U_cr[hp] = cr; U_ep[hp] = ep; U_half[hp] = half;
-    U_mgw[hp] = mgw; U_egw[hp] = egw; U_mgb[hp] = mgb; U_egb[hp] = egb; U_ph[hp] = phase;
+    U_mgw[hp] = mgw; U_egw[hp] = egw; U_mgb[hp] = mgb; U_egb[hp] = egb; U_ph[hp] = phase; U_pk[hp] = pkey;
     local old_ep = ep;
     if ep > 0 { hash -= Z[785 + (ep - 22) % 10]; ep = 0; }
     half += 1;
@@ -331,7 +348,7 @@ proc unmake {
     cr = U_cr[hp];
     cWK = cr % 2; cWQ = cr // 2 % 2; cBK = cr // 4 % 2; cBQ = cr // 8;
     ep = U_ep[hp]; half = U_half[hp]; hash = U_hash[hp];
-    mgw = U_mgw[hp]; egw = U_egw[hp]; mgb = U_mgb[hp]; egb = U_egb[hp]; phase = U_ph[hp];
+    mgw = U_mgw[hp]; egw = U_egw[hp]; mgb = U_mgb[hp]; egb = U_egb[hp]; phase = U_ph[hp]; pkey = U_pk[hp];
     hp -= 1;
 }
 
@@ -399,7 +416,7 @@ proc moved_into_check {
 %define ADDMV(f, t, p) mv[mtop] = MKMOVE(f, t, p); mtop += 1;
 %define ADDPROMOS(f, t) ADDMV(f, t, 5) ADDMV(f, t, 4) ADDMV(f, t, 3) ADDMV(f, t, 2)
 
-# Pseudo-legal moves appended dst mv from mtop. caps = 1: captures and all promotions only.
+# Pseudo-legal moves appended to mv from mtop. caps = 1: captures and all promotions only.
 proc gen caps {
     local us = side;
     local them = 1 - side;

@@ -5,8 +5,8 @@
 Writes scratch/data/*.txt (one list item per line) and scratch/costumes/*.svg. Run it again after
 changing the network, the fitted evaluation or the artwork; goboscript only reads the results.
 
-  network   ruby_small_v2.bin by default: version 1 (one king bucket), 256 hidden, 32 second-layer.
-            The 8-bucket nets are ~3.2M weights, past Scratch's 200,000-item list limit.
+  network   ruby_small_v2.bin by default: version 1 (one king bucket), 256 hidden, 32 second-layer,
+            for the Scratch-uploadable build. tools/build.py writes the 512 network for TurboWarp.
   zobrist   46-bit keys that are added and subtracted instead of XORed (Scratch has no XOR). A
             position's key is a sum of at most ~36 of them, so it stays exact below 2^53.
   classic   a tapered piece-square table fitted to the training shards' evals, used in vanilla
@@ -28,17 +28,22 @@ DATA = os.path.join(SCRATCH, "data")
 COSTUMES = os.path.join(SCRATCH, "costumes")
 
 
-def write_list(name, values):
-    with open(os.path.join(DATA, name + ".txt"), "w", newline="\n") as fh:
+def write_list(name, values, folder=None):
+    with open(os.path.join(folder or DATA, name + ".txt"), "w", newline="\n") as fh:
         for v in values:
             fh.write(f"{v}\n")
 
 
 # ---------------------------------------------------------------- network
-def read_net(path):
+# King bucket by the king's square from its own side's view (index 0 = a8), as in nnue.cpp.
+KING_BUCKET = [7] * 32 + [6] * 16 + [4, 4, 5, 5, 5, 5, 4, 4] + [0, 1, 2, 3, 3, 2, 1, 0]
+
+
+def read_net(path, hidden_expected=256):
+    """Version 1 (one bucket, 768 inputs) or 2 (8 king buckets, 6144 inputs) networks."""
     with open(path, "rb") as fh:
         magic, version, inputs, hidden, hidden2 = struct.unpack("<4sIIII", fh.read(20))
-        assert magic == b"RUBY" and version == 1 and inputs == 768, "need a version 1 (one bucket) network"
+        assert magic == b"RUBY" and (version, inputs) in ((1, 768), (2, 6144)), "unexpected network file"
 
         def take(dtype, *shape):
             n = int(np.prod(shape))
@@ -49,20 +54,30 @@ def read_net(path):
                  l2_w=take("<i2", hidden2, hidden2), l2_b=take("<i4", hidden2),
                  out_w=take("<i2", hidden2), out_b=take("<i4", 1))
         assert not fh.read(1), "extra bytes at the end of the network file"
-    assert hidden == 256 and hidden2 == 32, "the Scratch code assumes 256 and 32"
+    assert hidden == hidden_expected and hidden2 == 32, f"the Scratch code assumes {hidden_expected} and 32"
+    q["buckets"] = inputs // 768
     return q
 
 
-def mover_features(board64):
+def king_key(index):
+    """Bucket * 2 + mirrored for a king on index (a8 = 0 from its own side's view)."""
+    return KING_BUCKET[index] * 2 + ((index & 7) >= 4)
+
+
+def mover_features(board64, buckets=1):
     """Dataset board (a8 = 0 from the mover's view, 1-6 mine, 7-12 theirs) -> (mine, theirs) feature lists."""
+    key_m = key_t = 0
+    if buckets > 1:
+        key_m = king_key(list(board64).index(6))
+        key_t = king_key(list(board64).index(12) ^ 56)
     mine, theirs = [], []
     for idx, kind in enumerate(board64):
         if not kind:
             continue
-        mine.append(idx * 12 + kind - 1)
+        mine.append((key_m >> 1) * 768 + (idx ^ (7 * (key_m & 1))) * 12 + kind - 1)
         # The opponent's view: flip the board vertically and swap whose pieces are whose.
         code = kind - 6 if kind > 6 else kind + 6
-        theirs.append((idx ^ 56) * 12 + code - 1)
+        theirs.append((key_t >> 1) * 768 + ((idx ^ 56) ^ (7 * (key_t & 1))) * 12 + code - 1)
     return mine, theirs
 
 
@@ -72,10 +87,11 @@ def net_eval(q, boards):
     for start in range(0, len(boards), 4096):
         chunk = boards[start:start + 4096]
         n = len(chunk)
-        xm = np.zeros((n, 768), dtype=np.int64)
-        xt = np.zeros((n, 768), dtype=np.int64)
+        inputs = q["ft_w"].shape[0]
+        xm = np.zeros((n, inputs), dtype=np.int64)
+        xt = np.zeros((n, inputs), dtype=np.int64)
         for i, b in enumerate(chunk):
-            m, t = mover_features(b)
+            m, t = mover_features(b, q["buckets"])
             xm[i, m] = 1
             xt[i, t] = 1
         am = np.clip(q["ft_b"] + xm @ q["ft_w"], 0, 255)
@@ -88,15 +104,15 @@ def net_eval(q, boards):
     return out
 
 
-def write_net(q):
-    write_list("ft_w", q["ft_w"].reshape(-1))                 # feature * 256 + i
-    write_list("ft_b", q["ft_b"])
-    write_list("l1_w", q["l1_w"].T.reshape(-1))              # input * 32 + j (transposed: inputs are sparse)
-    write_list("l1_b", q["l1_b"])
-    write_list("l2_w", q["l2_w"].reshape(-1))                # j * 32 + i
-    write_list("l2_b", q["l2_b"])
-    write_list("out_w", q["out_w"])
-    write_list("out_b", q["out_b"])
+def write_net(q, folder=None):
+    write_list("ft_w", q["ft_w"].reshape(-1), folder)          # feature * hidden + i
+    write_list("ft_b", q["ft_b"], folder)
+    write_list("l1_w", q["l1_w"].T.reshape(-1), folder)        # input * 32 + j (transposed: inputs are sparse)
+    write_list("l1_b", q["l1_b"], folder)
+    write_list("l2_w", q["l2_w"].reshape(-1), folder)          # j * 32 + i
+    write_list("l2_b", q["l2_b"], folder)
+    write_list("out_w", q["out_w"], folder)
+    write_list("out_b", q["out_b"], folder)
 
 
 # ---------------------------------------------------------------- FEN helpers (a1 = 0 squares)
@@ -346,11 +362,11 @@ TEST_FENS = [
 ]
 
 
-def write_tests(q):
+def write_tests(q, folder=None):
     boards = np.array([to_dataset(*parse_fen(f)[:2]) for f in TEST_FENS])
     evals = net_eval(q, boards)
-    write_list("test_fens", TEST_FENS)
-    write_list("test_evals", evals)
+    write_list("test_fens", TEST_FENS, folder)
+    write_list("test_evals", evals, folder)
     return evals
 
 

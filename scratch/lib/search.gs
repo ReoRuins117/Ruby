@@ -7,7 +7,7 @@
 # calls a block per move, where stop_this_script means "next move" and DONE ends the loop
 # (1 = beta cutoff, 2 = return RV from the node).
 #
-# Move lists live on one stack (mv/MS) from Fls[fp] dst Fle[fp]; quiet and noisy moves tried at a
+# Move lists live on one stack (mv/MS) from Fls[fp] to Fle[fp]; quiet and noisy moves tried at a
 # node are kept on their own stacks (QT/NT) for the history updates.
 
 %define MAXF 700
@@ -23,7 +23,7 @@ list Fd; list Fa; list Fb; list Fpv; list Fic; list Fex; list Fhit; list Fts; li
 list Ftb; list Fttpv; list Ftc; list Fev; list Fimp; list Fbest; list Fbm; list Fmc; list Fsa;
 list Fskip; list Fcnt; list Fls; list Fle; list Fi; list Fqb; list Fqc; list Fnb; list Fnc; list Fm;
 list Fpc; list Fq; list Fext; list Fsc; list Fnd; list Fd2; list Fnodes; list Fdone; list Fhist;
-list Fgn; list Fstand; list Fraw; list Flegal; list Fpb; list Fsb;
+list Fgn; list Fstand; list Fraw; list Flegal; list Fpb; list Fsb; list Frw;
 
 %define DEPTH Fd[fp]
 %define ALPHA Fa[fp]
@@ -69,6 +69,7 @@ list Fgn; list Fstand; list Fraw; list Flegal; list Fpb; list Fsb;
 %define LEGALN Flegal[fp]
 %define PB Fpb[fp]
 %define SB Fsb[fp]
+%define RAWE Frw[fp]
 
 list SS_eval; list SS_move; list SS_excl; list SS_piece; list SS_to; list SS_k1; list SS_k2;
 list SS_dext; list SS_ttpv;
@@ -94,12 +95,13 @@ list QT; list NT;
 %define CH_ID(pp) (((pp) >= 4) + ((pp) >= 7) + ((pp) >= 10))
 
 # ---------------------------------------------------------------- setup
+# The engine's defaults, from its SPSA run of 6,000 game pairs at 8+0.08 (November 2026).
 proc set_tunables {
-    QsFutility = 150; RazorBase = 200; RazorMul = 250; RfpDepth = 8; RfpMargin = 80;
-    NmpBase = 4; NmpDepthDiv = 3; NmpEvalDiv = 200; ProbcutMargin = 200; LmpBase = 3;
-    FutBase = 100; FutMul = 120; HistPrune = 3000; SeeQuiet = 25; SeeNoisy = 90;
-    SingularMul = 20; DoubleExt = 25; LmrBase = 80; LmrDiv = 230; LmrHistDiv = 8000;
-    BonusMul = 170; BonusSub = 100; BonusMax = 1600; BonusMargin = 80; AspWindow = 20;
+    QsFutility = 157; RazorBase = 197; RazorMul = 255; RfpDepth = 8; RfpMargin = 77;
+    NmpBase = 4; NmpDepthDiv = 4; NmpEvalDiv = 195; ProbcutMargin = 200; LmpBase = 4;
+    FutBase = 101; FutMul = 122; HistPrune = 3063; SeeQuiet = 26; SeeNoisy = 89;
+    SingularMul = 20; DoubleExt = 25; LmrBase = 81; LmrDiv = 225; LmrHistDiv = 7968;
+    BonusMul = 176; BonusSub = 108; BonusMax = 1613; BonusMargin = 82; AspWindow = 18;
 }
 
 proc search_init buckets {
@@ -109,7 +111,7 @@ proc search_init buckets {
     delete Fbm; delete Fmc; delete Fsa; delete Fskip; delete Fcnt; delete Fls; delete Fle; delete Fi;
     delete Fqb; delete Fqc; delete Fnb; delete Fnc; delete Fm; delete Fpc; delete Fq; delete Fext;
     delete Fsc; delete Fnd; delete Fd2; delete Fnodes; delete Fdone; delete Fhist; delete Fgn;
-    delete Fstand; delete Fraw; delete Flegal; delete Fpb; delete Fsb;
+    delete Fstand; delete Fraw; delete Flegal; delete Fpb; delete Fsb; delete Frw;
     repeat MAXF {
         add 0 to Fd; add 0 to Fa; add 0 to Fb; add 0 to Fpv; add 0 to Fic; add 0 to Fex; add 0 to Fhit;
         add 0 to Fts; add 0 to Ftm; add 0 to Ftd; add 0 to Ftb; add 0 to Fttpv; add 0 to Ftc; add 0 to Fev;
@@ -117,7 +119,7 @@ proc search_init buckets {
         add 0 to Fcnt; add 0 to Fls; add 0 to Fle; add 0 to Fi; add 0 to Fqb; add 0 to Fqc; add 0 to Fnb;
         add 0 to Fnc; add 0 to Fm; add 0 to Fpc; add 0 to Fq; add 0 to Fext; add 0 to Fsc; add 0 to Fnd;
         add 0 to Fd2; add 0 to Fnodes; add 0 to Fdone; add 0 to Fhist; add 0 to Fgn; add 0 to Fstand;
-        add 0 to Fraw; add 0 to Flegal; add 0 to Fpb; add 0 to Fsb;
+        add 0 to Fraw; add 0 to Flegal; add 0 to Fpb; add 0 to Fsb; add 0 to Frw;
     }
     delete SS_eval; delete SS_move; delete SS_excl; delete SS_piece; delete SS_to; delete SS_k1;
     delete SS_k2; delete SS_dext; delete SS_ttpv;
@@ -159,6 +161,8 @@ proc clear_history {
     repeat 8192 { add 0 to HI; }
     repeat 5824 { add 0 to CPH; }
     repeat 832 { add 0 to CMV; }
+    delete PCORR;
+    repeat 32768 { add 0 to PCORR; }
     repeat 196608 { add 0 to CH0; add 0 to CH1; add 0 to CH2; add 0 to CH3; }
 }
 
@@ -301,7 +305,7 @@ proc score_moves ls, le, ttm, ply {
     }
 }
 
-# Moves the best scored move of mv[i .. le - 1] dst i. Sets PM.
+# Moves the best scored move of mv[i .. le - 1] to i. Sets PM.
 proc pick_next i, le {
     local best = $i;
     local bs = MS[$i];
@@ -331,6 +335,25 @@ proc update_pv ply, m {
     local k = 0;
     repeat n { PVT[o + 1 + k] = PVT[c + k]; k += 1; }
     PVL[$ply + 1] = n + 1;
+}
+
+# ---------------------------------------------------------------- correction history
+# How far searches have found the static eval to be off, for positions with the same pawns and
+# side to move, in 1/256ths of a centipawn (at most 32cp either way). The engine indexes it with a
+# hash of the pawn bitboards; here pkey, the sum of the pawns' Zobrist keys, plays that part.
+list PCORR;
+
+%define CORR_INDEX ((pkey % 16384) + side * 16384 + 1)
+
+# raw + the correction, kept inside the tablebase bounds. Sets CORRV.
+proc correct raw {
+    CORRV = MAX(MIN($raw + TDIV(PCORR[CORR_INDEX], 256), TB_BOUND - 1), 1 - TB_BOUND);
+}
+
+proc update_correction depth, diff {
+    local k = CORR_INDEX;
+    local weight = MIN($depth + 1, 16) // 2 + 1;                  # learn slowly: one search says little
+    PCORR[k] = MAX(MIN(TDIV(PCORR[k] * (256 - weight) + $diff * 256 * weight, 256), 8192), -8192);
 }
 
 # ---------------------------------------------------------------- quiescence search
@@ -368,7 +391,8 @@ proc qs_body alpha, beta, ply {
     BEST = -MATE; STAND = -MATE; RAW = EVAL_NONE;
     if INCK == 0 {
         if T_HIT == 1 and T_EVAL != EVAL_NONE { RAW = T_EVAL; } else { evaluate; RAW = EVAL; }
-        STAND = RAW;
+        correct RAW;
+        STAND = CORRV;
         if HIT == 1 and ((TTS > STAND and HAS_LOWER(TTB)) or (TTS <= STAND and HAS_UPPER(TTB))) { STAND = TTS; }
         if STAND >= $beta {
             if HIT == 0 { tt_store hash, 0, TO_TABLE(STAND, $ply), RAW, 0, BOUND_LOWER, PVN; }
@@ -402,7 +426,7 @@ proc qs_move beta, ply {
         if q_pr == 0 {
             captured_type CMOVE;
             q_fut = STAND + SV[CAPT + 1] + QsFutility;
-            if q_fut <= ALPHA { BEST = MAX(BEST, q_fut); stop_this_script; }   # can't get back dst alpha
+            if q_fut <= ALPHA { BEST = MAX(BEST, q_fut); stop_this_script; }   # can't get back to alpha
         }
         see CMOVE, 0;
         if SEEOK == 0 { stop_this_script; }                                   # loses material
@@ -473,7 +497,7 @@ proc nm_body depth, alpha, beta, ply, cut {
     if $ply == 0 and res_best != 0 and TTM == 0 { TTM = res_best; }
     TTC = 0;
     if TTM != 0 { is_capture TTM; if ISCAP == 1 { TTC = 1; } }
-    # Positions that have been on a principal variation are likely dst matter again.
+    # Positions that have been on a principal variation are likely to matter again.
     if EXCL != 0 {
         TTPV = SS_ttpv[$ply + 5];
     } else {
@@ -489,18 +513,20 @@ proc nm_body depth, alpha, beta, ply, cut {
         if half < 90 { RV = TTS; stop_this_script; }
     }
 
-    # The position's own evaluation, before searching any moves.
+    # The position's own evaluation, before searching any moves, nudged by the correction history.
+    RAWE = EVAL_NONE;
     if INCK == 1 {
         SS_eval[$ply + 5] = EVAL_NONE;
         EV = EVAL_NONE;
     } elif EXCL != 0 {
         EV = SS_eval[$ply + 5];                                     # same position, worked out already
     } else {
-        if HIT == 1 and n_tteval != EVAL_NONE { n_raw = n_tteval; } else { evaluate; n_raw = EVAL; }
-        SS_eval[$ply + 5] = n_raw;
-        EV = n_raw;
-        if HIT == 1 and ((TTS > n_raw and HAS_LOWER(TTB)) or (TTS <= n_raw and HAS_UPPER(TTB))) { EV = TTS; }
-        if HIT == 0 { tt_store hash, 0, 0, n_raw, 0, BOUND_NONE, TTPV; }
+        if HIT == 1 and n_tteval != EVAL_NONE { RAWE = n_tteval; } else { evaluate; RAWE = EVAL; }
+        correct RAWE;
+        SS_eval[$ply + 5] = CORRV;
+        EV = CORRV;
+        if HIT == 1 and ((TTS > EV and HAS_LOWER(TTB)) or (TTS <= EV and HAS_UPPER(TTB))) { EV = TTS; }
+        if HIT == 0 { tt_store hash, 0, 0, RAWE, 0, BOUND_NONE, TTPV; }
     }
     # Is our position better than two plies ago? If so, pruning can be bolder.
     IMP = 0;
@@ -536,7 +562,7 @@ proc nm_body depth, alpha, beta, ply, cut {
             }
         }
         # ProbCut: a capture that beats beta by a wide margin in a shallow search is very likely
-        # dst beat beta in a full one.
+        # to beat beta in a full one.
         PB = BETA + ProbcutMargin;
         if DEPTH >= 5 and abs(BETA) < TB_BOUND and not (HIT == 1 and TTD >= DEPTH - 3 and TTS < PB) {
             mtop = LS;
@@ -552,7 +578,7 @@ proc nm_body depth, alpha, beta, ply, cut {
         }
     }
 
-    # No stored best move dst try first: this node is probably less important than it looks.
+    # No stored best move to try first: this node is probably less important than it looks.
     if EXCL == 0 and DEPTH >= 4 and TTM == 0 and (PVN == 1 or $cut == 1) { DEPTH -= 1; }
 
     mtop = LS;
@@ -570,10 +596,22 @@ proc nm_body depth, alpha, beta, ply, cut {
         stop_this_script;
     }
     if BEST >= BETA { nm_learn $ply; }
+    n_bound = BOUND_UPPER;
+    if BEST >= BETA { n_bound = BOUND_LOWER; } elif BEST > SA { n_bound = BOUND_EXACT; }
+    # Teach the correction history how far off the static eval was, when the result says so: a
+    # fail high only shows the eval was too low, a fail low only that it was too high.
+    if INCK == 0 and EXCL == 0 and RAWE != EVAL_NONE and abs(BEST) < TB_BOUND {
+        n_quiet_best = 1;
+        if BM != 0 {
+            is_capture BM;
+            if ISCAP == 1 or PROMO(BM) > 0 { n_quiet_best = 0; }
+        }
+        if n_quiet_best == 1 and not (n_bound == BOUND_LOWER and BEST <= SS_eval[$ply + 5]) and not (n_bound == BOUND_UPPER and BEST >= SS_eval[$ply + 5]) {
+            update_correction DEPTH, BEST - RAWE;
+        }
+    }
     if EXCL == 0 {
-        n_bound = BOUND_UPPER;
-        if BEST >= BETA { n_bound = BOUND_LOWER; } elif BEST > SA { n_bound = BOUND_EXACT; }
-        tt_store hash, BM, TO_TABLE(BEST, $ply), SS_eval[$ply + 5], DEPTH, n_bound, TTPV;
+        tt_store hash, BM, TO_TABLE(BEST, $ply), RAWE, DEPTH, n_bound, TTPV;
     }
     RV = BEST;
 }
@@ -595,7 +633,7 @@ proc nm_probcut ply, cut {
     unmake;
     if stopflag == 1 { RV = 0; DONE = 2; stop_this_script; }
     if CSC >= PB {
-        tt_store hash, CMOVE, TO_TABLE(CSC, $ply), SS_eval[$ply + 5], DEPTH - 3, BOUND_LOWER, TTPV;
+        tt_store hash, CMOVE, TO_TABLE(CSC, $ply), RAWE, DEPTH - 3, BOUND_LOWER, TTPV;
         RV = CSC; DONE = 2;
     }
 }
@@ -620,7 +658,7 @@ proc nm_move ply, cut {
     CGN = 0;
     if CQUIET == 0 and (CMOVE == TTM or MS[IDX] >= GOOD_NOISY) { CGN = 1; }
 
-    # Pruning: skip moves that are very unlikely dst matter (never before one move is searched).
+    # Pruning: skip moves that are very unlikely to matter (never before one move is searched).
     if $ply > 0 and BEST > -TB_BOUND and HAS_NPM(side) {
         n_lmrd = MAX(DEPTH - 1 - LMR[MIN(DEPTH, 63) * 64 + MIN(MC + 1, 63) + 1], 0);
         if CQUIET == 1 {
@@ -684,8 +722,16 @@ proc nm_move ply, cut {
         nm CD, -ALPHA - 1, -ALPHA, $ply + 1, 1;
         CSC = -RV;
         if CSC > ALPHA and CD < CND {
-            nm CND, -ALPHA - 1, -ALPHA, $ply + 1, 1 - $cut;
-            CSC = -RV;
+            # The reduced search beat alpha. Far above the best so far: look one ply deeper;
+            # barely above it: one ply shallower is enough.
+            n_adj = 0;
+            if CSC > BEST + 40 + 2 * CND { n_adj = 1; }
+            if CSC < BEST + 8 { n_adj -= 1; }
+            CND += n_adj;
+            if CD < CND {
+                nm CND, -ALPHA - 1, -ALPHA, $ply + 1, 1 - $cut;
+                CSC = -RV;
+            }
         }
     } elif PVN == 0 or MC > 1 {
         nm CND, -ALPHA - 1, -ALPHA, $ply + 1, 1 - $cut;
@@ -749,7 +795,7 @@ proc nm_learn ply {
 proc prepare_search {
     nodes = 0; stopflag = 0; tt_gen += 1; fp = 0; qtop = 1; ntop = 1; mtop = 1;
     t_start = days_since_2000();
-    accTop = 0; AOK[1] = 0;
+    acc_reset;
     local i = 1;
     repeat MAXPLY + 12 {
         SS_eval[i] = EVAL_NONE; SS_move[i] = 0; SS_excl[i] = 0; SS_piece[i] = 0; SS_to[i] = 0;
@@ -862,7 +908,7 @@ list book_moves = file ```data/book_moves.txt```;
 
 # Search the current position within the limits soft_ms / hard_ms (-1 = none), max_depth and
 # node_limit (0 = none). Leaves the move in res_best. Runs one depth per frame so the screen can
-# show progress (and other scripts can ask it dst stop).
+# show progress (and other scripts can ask it to stop).
 nowarp proc engine_think use_book {
     prepare_search;
     mtop = 1;

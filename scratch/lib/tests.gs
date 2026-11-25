@@ -6,7 +6,6 @@
 list TEST_IN;
 list TEST_OUT;
 list test_fens = file ```data/test_fens.txt```;
-list test_evals = file ```data/test_evals.txt```;
 
 proc perft depth {
     fp += 1;
@@ -41,6 +40,7 @@ proc split_test_line line {
 }
 
 on "test_perft" {
+    testing = 1;
     delete TEST_OUT;
     i = 1;
     repeat length TEST_IN {
@@ -54,14 +54,16 @@ on "test_perft" {
     }
     add "done" to TEST_OUT;
     test_count = length TEST_OUT;
+    testing = 0;
 }
 
 on "test_eval" {
+    testing = 1;
     delete TEST_OUT;
     i = 1;
     repeat length test_fens {
         set_fen test_fens[i];
-        accTop = 0; AOK[1] = 0;
+        acc_reset;
         nnue_eval;
         net = EVAL;
         classic_eval;
@@ -70,7 +72,7 @@ on "test_eval" {
     }
     # Evaluate after a few moves made incrementally, against a fresh refresh.
     set_startpos;
-    accTop = 0; AOK[1] = 0;
+    acc_reset;
     nnue_eval;
     mtop = 1;
     gen_legal;
@@ -81,17 +83,19 @@ on "test_eval" {
     make LEGAL[3];
     nnue_eval;
     inc = EVAL;
-    accTop = 0; AOK[1] = 0;
+    acc_reset;
     nnue_eval;
     add "incremental " & inc & " fresh " & EVAL to TEST_OUT;
     t0 = days_since_2000();
-    repeat 2000 { AOK[1] = 0; nnue_eval; }
+    repeat 2000 { acc_reset; nnue_eval; }
     add "2000 refresh+evals ms " & round((days_since_2000() - t0) * 86400000) to TEST_OUT;
     add "done" to TEST_OUT;
     test_count = length TEST_OUT;
+    testing = 0;
 }
 
 on "test_search" {
+    testing = 1;
     delete TEST_OUT;
     i = 1;
     repeat length TEST_IN {
@@ -105,12 +109,14 @@ on "test_search" {
     }
     add "done" to TEST_OUT;
     test_count = length TEST_OUT;
+    testing = 0;
 }
 
 on "test_bench" {
+    testing = 1;
     delete TEST_OUT;
     set_fen "r1bq1rk1/1p1nbppp/p1p1pn2/3p4/2PP4/2N2NP1/PPQ1PPBP/R1B2RK1 w - - 0 9";
-    accTop = 0; AOK[1] = 0;
+    acc_reset;
     nnue_eval;
     t0 = days_since_2000();
     repeat 2000 { nnue_eval; }
@@ -137,6 +143,7 @@ on "test_bench" {
     add "tt_probe us " & round((days_since_2000() - t0) * 86400000000 / 2000) to TEST_OUT;
     add "done" to TEST_OUT;
     test_count = length TEST_OUT;
+    testing = 0;
 }
 
 # Load the position in dbg_fen into the GUI (for testing the board).
@@ -150,3 +157,104 @@ on "dbg_fen" {
     redraw;
 }
 var dbg_fen = 0;
+
+# TEST_IN holds "fen|uci uci ...". Plays the moves, evaluating after each one with the first layer
+# updated move by move, then replays them evaluating each position from scratch; TEST_OUT gets
+# "ok n" or the two eval lists when they differ (king moves across buckets, castling, captures,
+# en passant and promotions all go through different update paths).
+list INC_MOVES;
+list INC_A;
+list INC_B;
+
+proc play_uci text {
+    mtop = 1;
+    gen_legal;
+    PLAYED = 0;
+    local k = 1;
+    repeat length LEGAL {
+        move_text LEGAL[k];
+        if MOVE_TEXT == $text and PLAYED == 0 { PLAYED = LEGAL[k]; }
+        k += 1;
+    }
+    if PLAYED != 0 { make PLAYED; }
+}
+
+on "test_incr" {
+    testing = 1;
+    run_incr_tests;
+    testing = 0;
+}
+
+proc run_incr_tests {
+    delete TEST_OUT;
+    i = 1;
+    repeat length TEST_IN {
+        split_test_line TEST_IN[i];
+        delete INC_MOVES;
+        tok = "";
+        k = 1;
+        repeat length T_ARG {
+            if T_ARG[k] == " " { if tok != "" { add tok to INC_MOVES; } tok = ""; } else { tok &= T_ARG[k]; }
+            k += 1;
+        }
+        if tok != "" { add tok to INC_MOVES; }
+        delete INC_A; delete INC_B;
+        bad = "";
+        set_fen T_FEN;
+        acc_reset;
+        nnue_eval;
+        if length INC_MOVES == 1 and INC_MOVES[1] + 0 > 0 {
+            # A number: that many random legal moves (or until the game ends).
+            plies = INC_MOVES[1] + 0;
+            delete INC_MOVES;
+            repeat plies {
+                mtop = 1;
+                gen_legal;
+                if length LEGAL > 0 {
+                    pick = LEGAL[random(1, length LEGAL)];
+                    move_text pick;
+                    add MOVE_TEXT to INC_MOVES;
+                    make pick;
+                    nnue_eval;
+                    add EVAL to INC_A;
+                }
+            }
+        } else {
+            k = 1;
+            repeat length INC_MOVES {
+                play_uci INC_MOVES[k];
+                if PLAYED == 0 and bad == "" { bad = INC_MOVES[k]; }
+                nnue_eval;
+                add EVAL to INC_A;
+                k += 1;
+            }
+        }
+        set_fen T_FEN;
+        k = 1;
+        repeat length INC_MOVES {
+            play_uci INC_MOVES[k];
+            acc_reset;
+            nnue_eval;
+            add EVAL to INC_B;
+            k += 1;
+        }
+        same = 1;
+        k = 1;
+        repeat length INC_A { if INC_A[k] != INC_B[k] { same = 0; } k += 1; }
+        if bad != "" { add "illegal " & bad to TEST_OUT; }
+        elif same == 1 { add "ok " & length INC_A to TEST_OUT; }
+        else {
+            line_a = ""; line_b = "";
+            k = 1;
+            repeat length INC_A { line_a &= INC_A[k] & " "; line_b &= INC_B[k] & " "; k += 1; }
+            moves = "";
+            k = 1;
+            repeat length INC_MOVES { moves &= INC_MOVES[k] & " "; k += 1; }
+            add "DIFF inc " & line_a & "| fresh " & line_b & "| moves " & moves to TEST_OUT;
+        }
+        i += 1;
+    }
+    add "done" to TEST_OUT;
+    test_count = length TEST_OUT;
+    testing = 0;
+}

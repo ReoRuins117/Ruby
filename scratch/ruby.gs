@@ -13,6 +13,7 @@ costumes "costumes/wP.svg", "costumes/wN.svg", "costumes/wB.svg", "costumes/wR.s
          "costumes/blank.svg" as "r", "costumes/blank.svg" as "q", "costumes/blank.svg" as "k";
 hide;
 
+%include lib/config
 %include lib/defs
 %include lib/board
 %include lib/eval

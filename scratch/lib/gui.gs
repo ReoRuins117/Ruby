@@ -183,7 +183,7 @@ proc format_count n {
 proc draw_panel {
     local cx = PANEL_X + 68;
     draw_text_centered "RUBY", cx, 150, 2.6, COL_ACCENT;
-    if use_nnue == 1 { draw_text_centered "NNUE - TURBOWARP", cx, 136, 1, COL_DIM; }
+    if use_nnue == 1 { draw_text_centered net_name & " - TURBOWARP", cx, 136, 1, COL_DIM; }
     else { draw_text_centered "CLASSIC EVAL - SCRATCH", cx, 136, 1, COL_DIM; }
     draw_text_centered status1, cx, 112, 1.2, COL_TEXT;
     draw_text_centered status2, cx, 98, 1.2, COL_TEXT;
@@ -279,7 +279,7 @@ proc gui_play m {
     move_text $m;
     add MOVE_TEXT to GAME_UCI;
     make $m;
-    accTop = 0; AOK[1] = 0;
+    acc_reset;
     sel = 0; dragging = 0; promo_from = 0;
     delete TARGETS;
     set_status;
@@ -289,7 +289,7 @@ proc gui_undo {
     if hp == 0 { stop_this_script; }
     unmake;
     delete GAME_UCI[length GAME_UCI];
-    accTop = 0; AOK[1] = 0;
+    acc_reset;
 }
 
 proc new_game {
@@ -476,7 +476,8 @@ nowarp proc gui_loop {
             }
         }
         was_down = g_down;
-        if thinking == 0 {
+        # testing: a self-test (tests.gs) owns the board, so leave it alone.
+        if thinking == 0 and testing == 0 {
             if pending == "new" { pending = ""; new_game; redraw; }
             if pending == "undo" {
                 pending = "";
@@ -503,6 +504,7 @@ nowarp proc gui_loop {
 }
 
 proc gui_start {
+    testing = 0;
     you_play = 0;
     time_idx = 2;
     flip = 0;

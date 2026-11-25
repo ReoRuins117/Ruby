@@ -27,3 +27,4 @@ config.json
 
 # Scratch build output (rebuild with goboscript, see scratch/README.md)
 /scratch/*.sb3
+/scratch/data512/
