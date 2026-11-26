@@ -24,6 +24,38 @@ namespace search {
 std::atomic<bool> stopRequested{false};
 std::atomic<bool> pondering{false};
 
+#ifdef CUTSTATS
+// Move-ordering measurement (build with -DCUTSTATS, single thread). For every beta cutoff in the
+// main search's move loop, records which searched move caused it and what kind of move it was.
+namespace cutstats {
+const int BUCKETS = 4;                                   // depth 1-2, 3-5, 6-9, 10+
+static uint64_t cuts[BUCKETS], atMove[BUCKETS][4];       // cutoff at searched move 1, 2, 3, 4+
+static uint64_t sumIndex[BUCKETS], kind[BUCKETS][5];     // tt, good noisy, killer/counter, quiet, bad noisy
+static uint64_t failLows[BUCKETS];                       // nodes where no move reached beta
+static int bucket(int depth) { return depth <= 2 ? 0 : depth <= 5 ? 1 : depth <= 9 ? 2 : 3; }
+}  // namespace cutstats
+
+void printCutStats() {
+    using namespace cutstats;
+    const char* names[BUCKETS] = {"1-2", "3-5", "6-9", "10+"};
+    uint64_t all = 0, first = 0;
+    std::printf("depth   cutoffs  1st%%   2nd%%   3rd%%   4th+%%  avgIdx | tt%%   goodCap%% killer%% quiet%% badCap%% | failLow\n");
+    for (int b = 0; b < BUCKETS; b++) {
+        double n = double(std::max<uint64_t>(cuts[b], 1));
+        std::printf("%-5s %10llu %6.2f %6.2f %6.2f %6.2f %6.2f | %6.2f %7.2f %7.2f %6.2f %6.2f | %llu\n", names[b],
+                    (unsigned long long)cuts[b], 100 * atMove[b][0] / n, 100 * atMove[b][1] / n, 100 * atMove[b][2] / n,
+                    100 * atMove[b][3] / n, sumIndex[b] / n, 100 * kind[b][0] / n, 100 * kind[b][1] / n,
+                    100 * kind[b][2] / n, 100 * kind[b][3] / n, 100 * kind[b][4] / n, (unsigned long long)failLows[b]);
+        all += cuts[b];
+        first += atMove[b][0];
+    }
+    std::printf("overall first-move cutoff rate %.2f%% of %llu cutoffs\n", 100.0 * first / std::max<uint64_t>(all, 1),
+                (unsigned long long)all);
+    std::memset(cuts, 0, sizeof(cuts)); std::memset(atMove, 0, sizeof(atMove));
+    std::memset(sumIndex, 0, sizeof(sumIndex)); std::memset(kind, 0, sizeof(kind)); std::memset(failLows, 0, sizeof(failLows));
+}
+#endif
+
 static std::atomic<bool> stopAll{false};
 static std::atomic<int64_t> clockStart{0};            // when the time limits started counting
 static Limits limit;
@@ -664,6 +696,17 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
             if (score > alpha) {
                 bestMove = m;
                 if (pvNode) updatePv(ply, m);
+#ifdef CUTSTATS
+                if (score >= beta && !excluded) {
+                    int b = cutstats::bucket(depth);
+                    cutstats::cuts[b]++;
+                    cutstats::atMove[b][std::min(moveCount, 4) - 1]++;
+                    cutstats::sumIndex[b] += moveCount;
+                    int k = m == ttMove ? 0 : !quiet ? (goodNoisy ? 1 : 4)
+                          : (m == s->killers[0] || m == s->killers[1] || m == counter) ? 2 : 3;
+                    cutstats::kind[b][k]++;
+                }
+#endif
                 if (score >= beta) break;
                 alpha = score;
             }
@@ -673,6 +716,9 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
     }
 
     if (moveCount == 0) return excluded ? alpha : inCheck ? -MATE + ply : 0;   // checkmate or stalemate
+#ifdef CUTSTATS
+    if (best < beta && !excluded && !stopped()) cutstats::failLows[cutstats::bucket(depth)]++;
+#endif
 
     // Learn from the cutoff: reward the move that caused it, penalise the ones tried before it.
     if (best >= beta) {

@@ -442,6 +442,9 @@ int main() {
             evalTest(path);
         } else if (cmd == "updatetest") { updateTest();
         } else if (cmd == "bench") { bench();
+#ifdef CUTSTATS
+        } else if (cmd == "cutstats") { waitForSearch(); search::printCutStats();
+#endif
         } else if (cmd == "evalspeed") { std::string arg; in >> arg; evalSpeed(arg != "noeval");
         } else if (cmd == "booktest") { bookTest();
         } else if (cmd == "tbtest") { tablebaseTest();
