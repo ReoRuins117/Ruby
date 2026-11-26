@@ -33,10 +33,10 @@
 
 %define TYPE(p) PT[(p) + 1]
 %define COLOR(p) PC[(p) + 1]
-%define MAX(a, b) (((a) + (b) + abs((a) - (b))) / 2)
-%define MIN(a, b) (((a) + (b) - abs((a) - (b))) / 2)
-# Integer division rounding towards zero, as C++ does (b > 0).
-%define TDIV(a, b) ((((a) > 0) - ((a) < 0)) * floor(abs(a) / (b)))
+# Rounds the variable or list item v towards zero in place, as C++ integer division does (Scratch's
+# // rounds down). Clamps are written out as if-statements: an expression for min/max would need
+# its arguments several times over, and every copy is more blocks.
+%define TRUNC(v) if v < 0 { v = ceil(v); } else { v = floor(v); }
 %define HAS_LOWER(b) ((b) > 1)
 %define HAS_UPPER(b) ((b) % 2 == 1)
 %define NOW_MS ((days_since_2000() - t_start) * 86400000)

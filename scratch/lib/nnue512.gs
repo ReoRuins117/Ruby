@@ -55,19 +55,6 @@ proc eval_init {
     }
 }
 
-# Lists loaded from files hold text; turning each item into a number once makes every later
-# read cheaper.
-proc numberize_weights {
-    local i = 1;
-    repeat length FT { FT[i] = FT[i] + 0; i += 1; }
-    i = 1;
-    repeat length L1W { L1W[i] = L1W[i] + 0; i += 1; }
-    i = 1;
-    repeat length L2W { L2W[i] = L2W[i] + 0; i += 1; }
-    i = 1;
-    repeat 512 { FTB[i] = FTB[i] + 0; i += 1; }
-}
-
 # Bucket * 2 + mirrored for a king of `view` on mailbox square mb. Sets KK.
 proc key_at mb, view {
     local sq = SQ64[$mb];
@@ -304,25 +291,25 @@ proc nnue_eval {
     if side == WHITE {
         repeat 512 {
             v = AW[o + i];
-            if v > 0 { nz += 1; NZI[nz] = (i - 1) * 32; NZV[nz] = MIN(v, 255); }
+            if v > 0 { if v > 255 { v = 255; } nz += 1; NZI[nz] = (i - 1) * 32; NZV[nz] = v; }
             i += 1;
         }
         i = 1;
         repeat 512 {
             v = AB[o + i];
-            if v > 0 { nz += 1; NZI[nz] = (i + 511) * 32; NZV[nz] = MIN(v, 255); }
+            if v > 0 { if v > 255 { v = 255; } nz += 1; NZI[nz] = (i + 511) * 32; NZV[nz] = v; }
             i += 1;
         }
     } else {
         repeat 512 {
             v = AB[o + i];
-            if v > 0 { nz += 1; NZI[nz] = (i - 1) * 32; NZV[nz] = MIN(v, 255); }
+            if v > 0 { if v > 255 { v = 255; } nz += 1; NZI[nz] = (i - 1) * 32; NZV[nz] = v; }
             i += 1;
         }
         i = 1;
         repeat 512 {
             v = AW[o + i];
-            if v > 0 { nz += 1; NZI[nz] = (i + 511) * 32; NZV[nz] = MIN(v, 255); }
+            if v > 0 { if v > 255 { v = 255; } nz += 1; NZI[nz] = (i + 511) * 32; NZV[nz] = v; }
             i += 1;
         }
     }
@@ -366,47 +353,57 @@ proc nnue_eval {
         h32 += v * L1W[off + 32];
         k += 1;
     }
-    H1[1] = MAX(MIN(floor(h1 / 256), 255), 0);
-    H1[2] = MAX(MIN(floor(h2 / 256), 255), 0);
-    H1[3] = MAX(MIN(floor(h3 / 256), 255), 0);
-    H1[4] = MAX(MIN(floor(h4 / 256), 255), 0);
-    H1[5] = MAX(MIN(floor(h5 / 256), 255), 0);
-    H1[6] = MAX(MIN(floor(h6 / 256), 255), 0);
-    H1[7] = MAX(MIN(floor(h7 / 256), 255), 0);
-    H1[8] = MAX(MIN(floor(h8 / 256), 255), 0);
-    H1[9] = MAX(MIN(floor(h9 / 256), 255), 0);
-    H1[10] = MAX(MIN(floor(h10 / 256), 255), 0);
-    H1[11] = MAX(MIN(floor(h11 / 256), 255), 0);
-    H1[12] = MAX(MIN(floor(h12 / 256), 255), 0);
-    H1[13] = MAX(MIN(floor(h13 / 256), 255), 0);
-    H1[14] = MAX(MIN(floor(h14 / 256), 255), 0);
-    H1[15] = MAX(MIN(floor(h15 / 256), 255), 0);
-    H1[16] = MAX(MIN(floor(h16 / 256), 255), 0);
-    H1[17] = MAX(MIN(floor(h17 / 256), 255), 0);
-    H1[18] = MAX(MIN(floor(h18 / 256), 255), 0);
-    H1[19] = MAX(MIN(floor(h19 / 256), 255), 0);
-    H1[20] = MAX(MIN(floor(h20 / 256), 255), 0);
-    H1[21] = MAX(MIN(floor(h21 / 256), 255), 0);
-    H1[22] = MAX(MIN(floor(h22 / 256), 255), 0);
-    H1[23] = MAX(MIN(floor(h23 / 256), 255), 0);
-    H1[24] = MAX(MIN(floor(h24 / 256), 255), 0);
-    H1[25] = MAX(MIN(floor(h25 / 256), 255), 0);
-    H1[26] = MAX(MIN(floor(h26 / 256), 255), 0);
-    H1[27] = MAX(MIN(floor(h27 / 256), 255), 0);
-    H1[28] = MAX(MIN(floor(h28 / 256), 255), 0);
-    H1[29] = MAX(MIN(floor(h29 / 256), 255), 0);
-    H1[30] = MAX(MIN(floor(h30 / 256), 255), 0);
-    H1[31] = MAX(MIN(floor(h31 / 256), 255), 0);
-    H1[32] = MAX(MIN(floor(h32 / 256), 255), 0);
-    local out = OUTB[1];
+    H1[1] = h1;
+    H1[2] = h2;
+    H1[3] = h3;
+    H1[4] = h4;
+    H1[5] = h5;
+    H1[6] = h6;
+    H1[7] = h7;
+    H1[8] = h8;
+    H1[9] = h9;
+    H1[10] = h10;
+    H1[11] = h11;
+    H1[12] = h12;
+    H1[13] = h13;
+    H1[14] = h14;
+    H1[15] = h15;
+    H1[16] = h16;
+    H1[17] = h17;
+    H1[18] = h18;
+    H1[19] = h19;
+    H1[20] = h20;
+    H1[21] = h21;
+    H1[22] = h22;
+    H1[23] = h23;
+    H1[24] = h24;
+    H1[25] = h25;
+    H1[26] = h26;
+    H1[27] = h27;
+    H1[28] = h28;
+    H1[29] = h29;
+    H1[30] = h30;
+    H1[31] = h31;
+    H1[32] = h32;
     local j = 1;
+    repeat 32 {
+        local x = floor(H1[j] / 256);
+        if x < 0 { x = 0; } elif x > 255 { x = 255; }
+        H1[j] = x;
+        j += 1;
+    }
+    local out = OUTB[1];
+    j = 1;
     repeat 32 {
         local s = L2B[j];
         local w = (j - 1) * 32;
         i = 1;
         repeat 32 { s += L2W[w + i] * H1[i]; i += 1; }
-        out += OUTW[j] * MAX(MIN(floor(s / 256), 255), 0);
+        x = floor(s / 256);
+        if x < 0 { x = 0; } elif x > 255 { x = 255; }
+        out += OUTW[j] * x;
         j += 1;
     }
-    EVAL = TDIV(out * 400, 261120);
+    EVAL = out * 400 / 261120;
+    TRUNC(EVAL)
 }

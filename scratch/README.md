@@ -60,7 +60,12 @@ python scratch/tools/build.py
 
 writes `data512/` from `engine/ruby_small.bin` (or `--net FILE`, any 8-bucket 512 network) with
 Python reference evaluations for the self-test, then builds `ruby.sb3` and `ruby_tw.sb3`. It
-takes a few minutes, mostly goboscript reading the 3.1M weights.
+takes a few minutes, mostly goboscript reading the 3.1M weights. `--tests` includes the
+self-tests (see Checks); the normal builds leave them out.
+
+After goboscript, `build.py` stores the number lists as JSON numbers (smaller, and nothing to
+convert at start-up) and puts an empty sprite, "Start", in front of the engine's. The editor opens
+on the first sprite, and opening the engine's ~6,500 blocks takes a while.
 
 ```bash
 python scratch/tools/gen_data.py
@@ -92,7 +97,8 @@ state in lists indexed by it (the `DEPTH`, `ALPHA`, … macros in `search.gs`).
 
 ## Checks
 
-With `play.html` open, broadcasts run the self-tests (results in the `TEST_OUT` list):
+In a `build.py --tests` build with `play.html` open, broadcasts run the self-tests (results in
+the `TEST_OUT` list):
 
 - `test_perft`: perft counts of the standard positions all match (start position, Kiwipete,
   positions 3 to 6).

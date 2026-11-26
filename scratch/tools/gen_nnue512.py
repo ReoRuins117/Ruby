@@ -122,13 +122,13 @@ proc current_{V} {{
 
 INPUTS = '''        repeat 512 {{
             v = {FIRST}[o + i];
-            if v > 0 {{ nz += 1; NZI[nz] = (i - 1) * 32; NZV[nz] = MIN(v, 255); }}
+            if v > 0 {{ if v > 255 {{ v = 255; }} nz += 1; NZI[nz] = (i - 1) * 32; NZV[nz] = v; }}
             i += 1;
         }}
         i = 1;
         repeat 512 {{
             v = {SECOND}[o + i];
-            if v > 0 {{ nz += 1; NZI[nz] = (i + 511) * 32; NZV[nz] = MIN(v, 255); }}
+            if v > 0 {{ if v > 255 {{ v = 255; }} nz += 1; NZI[nz] = (i + 511) * 32; NZV[nz] = v; }}
             i += 1;
         }}'''
 
@@ -189,19 +189,6 @@ proc eval_init {
     }
 }
 
-# Lists loaded from files hold text; turning each item into a number once makes every later
-# read cheaper.
-proc numberize_weights {
-    local i = 1;
-    repeat length FT { FT[i] = FT[i] + 0; i += 1; }
-    i = 1;
-    repeat length L1W { L1W[i] = L1W[i] + 0; i += 1; }
-    i = 1;
-    repeat length L2W { L2W[i] = L2W[i] + 0; i += 1; }
-    i = 1;
-    repeat 512 { FTB[i] = FTB[i] + 0; i += 1; }
-}
-
 # Bucket * 2 + mirrored for a king of `view` on mailbox square mb. Sets KK.
 proc key_at mb, view {
     local sq = SQ64[$mb];
@@ -238,17 +225,27 @@ proc nnue_eval {
         k += 1;
     }
 @CLIP@
-    local out = OUTB[1];
     local j = 1;
+    repeat 32 {
+        local x = floor(H1[j] / 256);
+        if x < 0 { x = 0; } elif x > 255 { x = 255; }
+        H1[j] = x;
+        j += 1;
+    }
+    local out = OUTB[1];
+    j = 1;
     repeat 32 {
         local s = L2B[j];
         local w = (j - 1) * 32;
         i = 1;
         repeat 32 { s += L2W[w + i] * H1[i]; i += 1; }
-        out += OUTW[j] * MAX(MIN(floor(s / 256), 255), 0);
+        x = floor(s / 256);
+        if x < 0 { x = 0; } elif x > 255 { x = 255; }
+        out += OUTW[j] * x;
         j += 1;
     }
-    EVAL = TDIV(out * 400, 261120);
+    EVAL = out * 400 / 261120;
+    TRUNC(EVAL)
 }
 '''
 
@@ -262,7 +259,7 @@ def main():
             .replace("@INPUTS_B@", INPUTS.format(FIRST="AB", SECOND="AW"))
             .replace("@INIT@", " ".join(f"h{j} = L1B[{j}];" for j in range(1, 33)))
             .replace("@ACC@", "\n".join(f"        h{j} += v * L1W[off + {j}];" for j in range(1, 33)))
-            .replace("@CLIP@", "\n".join(f"    H1[{j}] = MAX(MIN(floor(h{j} / 256), 255), 0);" for j in range(1, 33))))
+            .replace("@CLIP@", "\n".join(f"    H1[{j}] = h{j};" for j in range(1, 33))))
     with open(OUT, "w", newline="\n") as fh:
         fh.write(text)
     print("wrote", OUT)

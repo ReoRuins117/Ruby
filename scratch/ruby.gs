@@ -1,4 +1,5 @@
-# ruby.gs - Ruby, the chess engine, playable in Scratch. Engine and board in one sprite.
+# ruby.gs - Ruby, the chess engine, playable in Scratch. Engine and board in one sprite (tools/build.py
+# puts an empty "Start" sprite before it, so the editor doesn't open on several thousand blocks).
 #
 # In TurboWarp (compiled) it evaluates with Ruby's own network; in vanilla Scratch, which runs
 # about fifty times slower, it uses a piece-square table fitted to the same training data.
@@ -18,7 +19,9 @@ hide;
 %include lib/board
 %include lib/eval
 %include lib/search
+%if TESTS
 %include lib/tests
+%endif
 %include lib/gui
 
 onflag {
@@ -36,7 +39,6 @@ onflag {
     }
     board_init;
     eval_init;
-    if use_nnue == 1 { numberize_weights; }
     search_init buckets;
     ready = 1;
     gui_start;

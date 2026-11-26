@@ -91,7 +91,6 @@ list QT; list NT;
 %define SCORE_KILLER 134217728
 %define TO_TABLE(s, ply) ((s) + (ply) * (((s) >= TB_BOUND) - ((s) <= -TB_BOUND)))
 %define FROM_TABLE(s, ply) ((s) - (ply) * (((s) >= TB_BOUND) - ((s) <= -TB_BOUND)))
-%define STATB(d) MIN(BonusMul * (d) - BonusSub, BonusMax)
 %define CH_ID(pp) (((pp) >= 4) + ((pp) >= 7) + ((pp) >= 10))
 
 # ---------------------------------------------------------------- setup
@@ -181,7 +180,8 @@ proc tt_probe key {
 }
 
 proc tt_store key, m, score, ev, depth, bound, pv {
-    local d = MAX(MIN($depth, 255), 0);
+    local d = $depth;
+    if d > 255 { d = 255; } elif d < 0 { d = 0; }
     local mm = $m;
     local e = $ev;
     local g = tt_gen % 32;
@@ -220,12 +220,24 @@ proc ch_get id, i {
 }
 
 # Statistics drift towards the bonus and saturate around +-16384.
-%define GRAVITY(v, bonus) MAX(MIN((v) + (bonus) - TDIV((v) * abs(bonus), 16384), 16000), -16000)
+# v moved towards the bonus, saturating around +-16384. Sets GV.
+proc gravity v, bonus {
+    local t = $v * abs($bonus) / 16384;
+    TRUNC(t)
+    GV = $v + $bonus - t;
+    if GV > 16000 { GV = 16000; } elif GV < -16000 { GV = -16000; }
+}
+
+# min(mul * depth - sub, max): how much a cutoff at this depth teaches. Sets STATV.
+proc stat_bonus depth {
+    STATV = BonusMul * $depth - BonusSub;
+    if STATV > BonusMax { STATV = BonusMax; }
+}
 
 proc ch_grav id, i, bonus {
     ch_get $id, $i;
-    local v = GRAVITY(CHV, $bonus);
-    if $id == 0 { CH0[$i] = v; } elif $id == 1 { CH1[$i] = v; } elif $id == 2 { CH2[$i] = v; } else { CH3[$i] = v; }
+    gravity CHV, $bonus;
+    if $id == 0 { CH0[$i] = GV; } elif $id == 1 { CH1[$i] = GV; } elif $id == 2 { CH2[$i] = GV; } else { CH3[$i] = GV; }
 }
 
 # The continuation-history rows of the moves one and two plies back.
@@ -254,7 +266,8 @@ proc update_quiet m, piece, ply, bonus {
     local t = SQ64[TO($m)];
     local idx = ($piece - 1) * 64 + t + 1;
     local k = side * 4096 + SQ64[FROM($m)] * 64 + t + 1;
-    HI[k] = GRAVITY(HI[k], $bonus);
+    gravity HI[k], $bonus;
+    HI[k] = GV;
     ch_grav C1ID, C1OFF + idx, $bonus;
     ch_grav C2ID, C2OFF + idx, $bonus;
 }
@@ -262,7 +275,8 @@ proc update_quiet m, piece, ply, bonus {
 proc grav_cph m, bonus {
     captured_type $m;
     local k = (bd[FROM($m)] * 64 + SQ64[TO($m)]) * 7 + CAPT + 1;
-    CPH[k] = GRAVITY(CPH[k], $bonus);
+    gravity CPH[k], $bonus;
+    CPH[k] = GV;
 }
 
 # ---------------------------------------------------------------- move ordering
@@ -285,7 +299,9 @@ proc score_moves ls, le, ttm, ply {
                     MS[i] = -GOOD_NOISY - 100000;
                 } else {
                     captured_type m;
-                    local value = 10 * SV[CAPT + 1] + TDIV(CPH[(piece * 64 + SQ64[TO(m)]) * 7 + CAPT + 1], 32);
+                    local value = CPH[(piece * 64 + SQ64[TO(m)]) * 7 + CAPT + 1] / 32;
+                    TRUNC(value)
+                    value += 10 * SV[CAPT + 1];
                     if pr > 0 { value += 8000; }
                     see m, 0;
                     if SEEOK == 1 { MS[i] = GOOD_NOISY + value; } else { MS[i] = value - GOOD_NOISY; }
@@ -347,13 +363,21 @@ list PCORR;
 
 # raw + the correction, kept inside the tablebase bounds. Sets CORRV.
 proc correct raw {
-    CORRV = MAX(MIN($raw + TDIV(PCORR[CORR_INDEX], 256), TB_BOUND - 1), 1 - TB_BOUND);
+    local c = PCORR[CORR_INDEX] / 256;
+    TRUNC(c)
+    CORRV = $raw + c;
+    if CORRV > TB_BOUND - 1 { CORRV = TB_BOUND - 1; } elif CORRV < 1 - TB_BOUND { CORRV = 1 - TB_BOUND; }
 }
 
 proc update_correction depth, diff {
     local k = CORR_INDEX;
-    local weight = MIN($depth + 1, 16) // 2 + 1;                  # learn slowly: one search says little
-    PCORR[k] = MAX(MIN(TDIV(PCORR[k] * (256 - weight) + $diff * 256 * weight, 256), 8192), -8192);
+    local weight = $depth + 1;
+    if weight > 16 { weight = 16; }
+    weight = weight // 2 + 1;                                       # learn slowly: one search says little
+    local v = (PCORR[k] * (256 - weight) + $diff * 256 * weight) / 256;
+    TRUNC(v)
+    if v > 8192 { v = 8192; } elif v < -8192 { v = -8192; }
+    PCORR[k] = v;
 }
 
 # ---------------------------------------------------------------- quiescence search
@@ -398,7 +422,7 @@ proc qs_body alpha, beta, ply {
             if HIT == 0 { tt_store hash, 0, TO_TABLE(STAND, $ply), RAW, 0, BOUND_LOWER, PVN; }
             RV = STAND; stop_this_script;
         }
-        ALPHA = MAX(ALPHA, STAND);
+        if STAND > ALPHA { ALPHA = STAND; }
         BEST = STAND;
     }
     gen 1 - INCK;                       # in check, every escape must be tried
@@ -426,7 +450,10 @@ proc qs_move beta, ply {
         if q_pr == 0 {
             captured_type CMOVE;
             q_fut = STAND + SV[CAPT + 1] + QsFutility;
-            if q_fut <= ALPHA { BEST = MAX(BEST, q_fut); stop_this_script; }   # can't get back to alpha
+            if q_fut <= ALPHA {                                       # can't get back to alpha
+                if q_fut > BEST { BEST = q_fut; }
+                stop_this_script;
+            }
         }
         see CMOVE, 0;
         if SEEOK == 0 { stop_this_script; }                                   # loses material
@@ -480,8 +507,8 @@ proc nm_body depth, alpha, beta, ply, cut {
             if INCK == 1 { RV = 0; } else { evaluate; RV = EVAL; }
             stop_this_script;
         }
-        ALPHA = MAX(ALPHA, -MATE + $ply);                           # a shorter mate is already known
-        BETA = MIN(BETA, MATE - $ply - 1);
+        if -MATE + $ply > ALPHA { ALPHA = -MATE + $ply; }          # a shorter mate is already known
+        if MATE - $ply - 1 < BETA { BETA = MATE - $ply - 1; }
         if ALPHA >= BETA { RV = ALPHA; stop_this_script; }
     }
 
@@ -508,7 +535,8 @@ proc nm_body depth, alpha, beta, ply, cut {
 
     if PVN == 0 and HIT == 1 and TTD >= DEPTH and ((TTS >= BETA and HAS_LOWER(TTB)) or (TTS < BETA and HAS_UPPER(TTB))) {
         if TTM != 0 and TTS >= BETA and TTC == 0 and PROMO(TTM) == 0 {
-            update_quiet TTM, bd[FROM(TTM)], $ply, STATB(DEPTH);
+            stat_bonus DEPTH;
+            update_quiet TTM, bd[FROM(TTM)], $ply, STATV;
         }
         if half < 90 { RV = TTS; stop_this_script; }
     }
@@ -550,7 +578,9 @@ proc nm_body depth, alpha, beta, ply, cut {
         if DEPTH <= RfpDepth and EV < TB_BOUND and EV - RfpMargin * (DEPTH - IMP) >= BETA { RV = EV; stop_this_script; }
         # Null move: if passing still beats beta, a real move almost certainly would too.
         if DEPTH >= 3 and EV >= BETA and SS_eval[$ply + 5] >= BETA and SS_move[$ply + 4] != 0 and BETA > -TB_BOUND and HAS_NPM(side) {
-            n_r = NmpBase + DEPTH // NmpDepthDiv + MIN((EV - BETA) // NmpEvalDiv, 3);
+            n_r = (EV - BETA) // NmpEvalDiv;
+            if n_r > 3 { n_r = 3; }
+            n_r += NmpBase + DEPTH // NmpDepthDiv;
             set_move $ply, 0, 0;
             make_null;
             nm DEPTH - n_r, -BETA, -BETA + 1, $ply + 1, 1 - $cut;
@@ -660,7 +690,12 @@ proc nm_move ply, cut {
 
     # Pruning: skip moves that are very unlikely to matter (never before one move is searched).
     if $ply > 0 and BEST > -TB_BOUND and HAS_NPM(side) {
-        n_lmrd = MAX(DEPTH - 1 - LMR[MIN(DEPTH, 63) * 64 + MIN(MC + 1, 63) + 1], 0);
+        n_d = DEPTH;
+        if n_d > 63 { n_d = 63; }
+        n_m = MC + 1;
+        if n_m > 63 { n_m = 63; }
+        n_lmrd = DEPTH - 1 - LMR[n_d * 64 + n_m + 1];
+        if n_lmrd < 0 { n_lmrd = 0; }
         if CQUIET == 1 {
             if DEPTH <= 8 and MC >= (LmpBase + DEPTH * DEPTH) // (2 - IMP) { SKIPQ = 1; stop_this_script; }
             if INCK == 0 and n_lmrd <= 8 and SS_eval[$ply + 5] + FutBase + FutMul * n_lmrd <= ALPHA { stop_this_script; }
@@ -708,12 +743,18 @@ proc nm_move ply, cut {
     CSC = -MATE;
     if DEPTH >= 2 and MC > 1 + PVN and (CQUIET == 1 or CGN == 0) {
         # Late moves are probably bad: try them shallower, and re-search if they surprise us.
-        n_red = LMR[MIN(DEPTH, 63) * 64 + MIN(MC, 63) + 1] + 1 - IMP - PVN + $cut;
+        n_d = DEPTH;
+        if n_d > 63 { n_d = 63; }
+        n_m = MC;
+        if n_m > 63 { n_m = 63; }
+        n_red = LMR[n_d * 64 + n_m + 1] + 1 - IMP - PVN + $cut;
         if TTPV == 1 and PVN == 0 { n_red -= 1; }                  # was on a principal variation: look closer
         if CMOVE == SS_k1[$ply + 5] or CMOVE == SS_k2[$ply + 5] or CMOVE == CNTR { n_red -= 1; }
         if n_gc == 1 { n_red -= 1; }
         if TTC == 1 and CQUIET == 1 { n_red += 1; }
-        if CQUIET == 1 { n_red -= TDIV(CHIST, LmrHistDiv); } else { n_red -= TDIV(CHIST, 5000); }
+        if CQUIET == 1 { n_h = CHIST / LmrHistDiv; } else { n_h = CHIST / 5000; }
+        TRUNC(n_h)
+        n_red -= n_h;
         n_cap = CND;
         if n_cap < 1 { n_cap = 1; }
         CD = CND - n_red;
@@ -765,8 +806,8 @@ proc nm_move ply, cut {
 
 # Learn from the cutoff: reward the move that caused it, penalise the ones tried before it.
 proc nm_learn ply {
-    local bonus = STATB(DEPTH);
-    if BEST > BETA + BonusMargin { bonus = STATB(DEPTH + 1); }     # a convincing cutoff teaches more
+    if BEST > BETA + BonusMargin { stat_bonus DEPTH + 1; } else { stat_bonus DEPTH; }   # a convincing cutoff teaches more
+    local bonus = STATV;
     is_capture BM;
     local k = 0;
     if ISCAP == 0 and PROMO(BM) == 0 {
@@ -816,8 +857,10 @@ proc search_root depth {
     local a = -MATE;
     local b = MATE;
     if $depth >= 4 {                                                # expect a score near the last one
-        a = MAX(last_score - window, -MATE);
-        b = MIN(last_score + window, MATE);
+        a = last_score - window;
+        if a < -MATE { a = -MATE; }
+        b = last_score + window;
+        if b > MATE { b = MATE; }
     }
     local going = 1;
     until going == 0 {
@@ -826,10 +869,13 @@ proc search_root depth {
         if stopflag == 1 {
             going = 0;
         } elif it_score <= a {
-            b = TDIV(a + b, 2);
-            a = MAX(it_score - window, -MATE);
+            b = (a + b) / 2;
+            TRUNC(b)
+            a = it_score - window;
+            if a < -MATE { a = -MATE; }
         } elif it_score >= b {
-            b = MIN(it_score + window, MATE);
+            b = it_score + window;
+            if b > MATE { b = MATE; }
         } else {
             going = 0;
         }
@@ -844,13 +890,25 @@ proc search_root depth {
 # when it keeps changing or the score is falling.
 proc time_check {
     local best_now = res_best;
-    if best_now == last_best { stability = MIN(stability + 1, 10); } else { stability = 0; }
+    if best_now == last_best {
+        stability += 1;
+        if stability > 10 { stability = 10; }
+    } else {
+        stability = 0;
+    }
     if soft_ms >= 0 {
-        local share = RN[SQ64[FROM(best_now)] * 64 + SQ64[TO(best_now)] + 1] / MAX(nodes, 1);
-        local effort = MAX(MIN(2 - 1.5 * share, 1.6), 0.5);
+        local share = 0;
+        if nodes > 0 { share = RN[SQ64[FROM(best_now)] * 64 + SQ64[TO(best_now)] + 1] / nodes; }
+        local effort = 2 - 1.5 * share;
+        if effort > 1.6 { effort = 1.6; } elif effort < 0.5 { effort = 0.5; }
         local falling = 1;
-        if idepth > 1 { falling = MAX(MIN(1 + (last_score - it_score) / 120, 1.6), 0.85); }
-        local scale = STAB[MIN(stability, 5) + 1] * effort * falling;
+        if idepth > 1 {
+            falling = 1 + (last_score - it_score) / 120;
+            if falling > 1.6 { falling = 1.6; } elif falling < 0.85 { falling = 0.85; }
+        }
+        local st = stability;
+        if st > 5 { st = 5; }
+        local scale = STAB[st + 1] * effort * falling;
         if NOW_MS >= soft_ms * scale { id_done = 1; }
         if abs(it_score) >= MATE_BOUND and idepth >= (MATE - abs(it_score)) + 4 { id_done = 1; }
     }

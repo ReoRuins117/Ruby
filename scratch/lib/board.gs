@@ -414,7 +414,13 @@ proc moved_into_check {
 
 # ---------------------------------------------------------------- move generation
 %define ADDMV(f, t, p) mv[mtop] = MKMOVE(f, t, p); mtop += 1;
-%define ADDPROMOS(f, t) ADDMV(f, t, 5) ADDMV(f, t, 4) ADDMV(f, t, 3) ADDMV(f, t, 2)
+
+proc add_promos f, t {
+    ADDMV($f, $t, 5)
+    ADDMV($f, $t, 4)
+    ADDMV($f, $t, 3)
+    ADDMV($f, $t, 2)
+}
 
 # Pseudo-legal moves appended to mv from mtop. caps = 1: captures and all promotions only.
 proc gen caps {
@@ -431,9 +437,9 @@ proc gen caps {
             if t == PAWN {
                 local r = (s - 22) // 10;
                 if r == 6 - 5 * us {
-                    if bd[s + up] == 0 { ADDPROMOS(s, s + up) }
-                    if PC[bd[s + up - 1] + 1] == them { ADDPROMOS(s, s + up - 1) }
-                    if PC[bd[s + up + 1] + 1] == them { ADDPROMOS(s, s + up + 1) }
+                    if bd[s + up] == 0 { add_promos s, s + up; }
+                    if PC[bd[s + up - 1] + 1] == them { add_promos s, s + up - 1; }
+                    if PC[bd[s + up + 1] + 1] == them { add_promos s, s + up + 1; }
                 } else {
                     if $caps == 0 and bd[s + up] == 0 {
                         ADDMV(s, s + up, 0)
@@ -624,7 +630,8 @@ proc is_draw {
     if cnt[1] + cnt[7] + cnt[4] + cnt[10] + cnt[5] + cnt[11] == 0 and cnt[2] + cnt[3] + cnt[8] + cnt[9] <= 1 {
         stop_this_script;
     }
-    local reach = MIN(hp, half);
+    local reach = hp;
+    if half < reach { reach = half; }
     local back = 4;
     until back > reach {
         if U_hash[hp - back + 1] == hash { stop_this_script; }

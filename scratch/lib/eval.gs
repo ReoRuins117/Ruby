@@ -9,12 +9,14 @@
 %endif
 
 proc classic_eval {
-    local ph = MIN(phase, 24);
+    local ph = phase;
+    if ph > 24 { ph = 24; }
     if side == WHITE {
-        EVAL = TDIV(mgw * ph + egw * (24 - ph), 24);
+        EVAL = (mgw * ph + egw * (24 - ph)) / 24;
     } else {
-        EVAL = TDIV(mgb * ph + egb * (24 - ph), 24);
+        EVAL = (mgb * ph + egb * (24 - ph)) / 24;
     }
+    TRUNC(EVAL)
 }
 
 # Centipawns from the side to move's view, into EVAL.

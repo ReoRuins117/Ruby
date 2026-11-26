@@ -26,7 +26,9 @@ list TIMES = ["1", "3", "10", "30"];
 # Draws str with its bottom-left corner at (x, y); each grid unit is s pixels.
 proc draw_text str, x, y, s, color {
     set_pen_color $color;
-    set_pen_size MAX(1, $s * 1.05);
+    local ps = $s * 1.05;
+    if ps < 1 { ps = 1; }
+    set_pen_size ps;
     local cx = $x;
     local k = 1;
     repeat length $str {
@@ -193,7 +195,9 @@ proc draw_panel {
         draw_text "NODES " & info_nodes, PANEL_X, 63, 1.1, COL_DIM;
         draw_text info_nps & "/S", PANEL_X + 136 - (length info_nps + 2) * 6.6, 63, 1.1, COL_DIM;
         local i = 1;
-        repeat MIN(length PV_LINES, 3) {
+        local lines = length PV_LINES;
+        if lines > 3 { lines = 3; }
+        repeat lines {
             draw_text PV_LINES[i], PANEL_X, 63 - 13 * i, 1.1, COL_TEXT;
             i += 1;
         }
@@ -269,7 +273,9 @@ proc set_status {
 proc repetitions {
     REPS = 0;
     local back = 2;
-    until back > MIN(hp, half) {
+    local reach = hp;
+    if half < reach { reach = half; }
+    until back > reach {
         if U_hash[hp - back + 1] == hash { REPS += 1; }
         back += 2;
     }
@@ -345,7 +351,9 @@ proc report_iteration {
     info_score = SCORE_TEXT;
     format_count nodes;
     info_nodes = COUNT_TEXT;
-    format_count nodes * 1000 / MAX(NOW_MS, 1);
+    local ms = NOW_MS;
+    if ms < 1 { ms = 1; }
+    format_count nodes * 1000 / ms;
     info_nps = COUNT_TEXT;
     delete PV_LINES;
     local line = "";
