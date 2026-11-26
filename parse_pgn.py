@@ -100,7 +100,7 @@ def parse_games(texts, seen, a, st):
             continue
         hd = game.headers
         r = RES.get(hd.get("Result", "*"))
-        if r is None or "FEN" in hd or hd.get("Variant", "Standard") != "Standard":
+        if r is None or ("FEN" in hd and not a.allow_fen) or hd.get("Variant", "Standard") != "Standard":
             st["skipped_games"] += 1
             continue
         if a.min_elo:
@@ -115,7 +115,7 @@ def parse_games(texts, seen, a, st):
         moves = list(game.mainline_moves())
         for i, mv in enumerate(moves):
             board.push(mv)
-            ply = i + 1
+            ply = board.ply()       # counts from the FEN's move number when the game starts from one
             if ply <= a.min_ply:
                 continue
             check = board.is_check()
@@ -313,6 +313,8 @@ def cmd_parse(a):
     os.makedirs(out_dir, exist_ok=True)
     settings = dict(nodes=a.nodes, min_ply=a.min_ply, max_eval=a.max_eval, quiet=a.quiet,
                     keep_checks=a.keep_checks, min_elo=a.min_elo)
+    if a.allow_fen:
+        settings["allow_fen"] = True
     pgn_info = dict(pgn=os.path.basename(pgn), pgn_size=os.path.getsize(pgn))
     prog_path, games_done = os.path.join(out_dir, "progress.json"), 0
     if os.path.exists(prog_path):
@@ -465,6 +467,8 @@ def main(argv=None):
         c.add_argument("--min-elo", type=int, default=0, help="skip games where either player is below this rating")
         c.add_argument("--quiet", action="store_true", help="skip positions where the next move is a capture/promotion")
         c.add_argument("--keep-checks", action="store_true", help="keep positions where the mover is in check")
+        c.add_argument("--allow-fen", action="store_true",
+                       help="also read games that start from a FEN header (e.g. engine matches from an opening book)")
         c.add_argument("--chunk", type=int, default=100, help="positions per worker task")
 
     b = sub.add_parser("bench", help="selftest + speed test for different worker counts")

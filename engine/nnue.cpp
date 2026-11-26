@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <vector>
 
 namespace nnue {
@@ -34,6 +35,14 @@ static const uint8_t KING_BUCKET[64] = {
 static std::vector<int16_t> ftWeights, ftBias, l1Weights, l2Weights, outWeights;
 static std::vector<int32_t> l1Bias, l2Bias;
 static int32_t outBias = 0;
+static uint64_t netFingerprint = 0;            // FNV-1a 64 of the loaded network file
+
+// Policy head (see train_policy.py): accumulator -> policyWidth -> 384 piece-to outputs.
+static const int POLICY_OUTPUTS = 6 * 64;
+static int policyInputs = 0, policyWidth = 0;
+static uint64_t policyFingerprint = 0;         // the network it was trained for
+static std::vector<int16_t> pw1, pw2;
+static std::vector<int32_t> pb1, pb2;
 
 template <class T>
 static bool readArray(std::ifstream& in, std::vector<T>& v, size_t count) {
@@ -42,8 +51,17 @@ static bool readArray(std::ifstream& in, std::vector<T>& v, size_t count) {
     return bool(in);
 }
 
+static uint64_t fileFingerprint(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (char c : data) h = (h ^ uint8_t(c)) * 0x100000001B3ull;
+    return h;
+}
+
 bool load(const std::string& path) {
     hidden = 0;
+    netFingerprint = 0;
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     char magic[4];
@@ -71,10 +89,46 @@ bool load(const std::string& path) {
     hidden = int(h);
     hidden2 = int(h2);
     buckets = int(inputs) / NUM_FEATURES;
+    netFingerprint = fileFingerprint(path);
     return true;
 }
 
 bool loaded() { return hidden > 0; }
+
+bool loadPolicy(const std::string& path) {
+    policyWidth = 0;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    char magic[4];
+    uint32_t version, inputs, width, outputs;
+    uint64_t fingerprint;
+    in.read(magic, 4);
+    in.read(reinterpret_cast<char*>(&version), 4);
+    in.read(reinterpret_cast<char*>(&inputs), 4);
+    in.read(reinterpret_cast<char*>(&width), 4);
+    in.read(reinterpret_cast<char*>(&outputs), 4);
+    in.read(reinterpret_cast<char*>(&fingerprint), 8);
+    if (!in || std::memcmp(magic, "RPOL", 4) || version != 1 || outputs != POLICY_OUTPUTS
+        || inputs == 0 || inputs > 2 * ACC_MAX || inputs % 16 || width == 0 || width > 64 || width % 16)
+        return false;
+    bool ok = readArray(in, pw1, size_t(width) * inputs)
+           && readArray(in, pb1, width)
+           && readArray(in, pw2, size_t(POLICY_OUTPUTS) * width)
+           && readArray(in, pb2, POLICY_OUTPUTS);
+    if (!ok) return false;
+    in.peek();
+    if (!in.eof()) return false;
+    policyInputs = int(inputs);
+    policyWidth = int(width);
+    policyFingerprint = fingerprint;
+    return policyReady();
+}
+
+bool policyLoaded() { return policyWidth > 0; }
+
+bool policyReady() {
+    return policyWidth > 0 && hidden > 0 && policyInputs == 2 * hidden && policyFingerprint == netFingerprint;
+}
 
 // ---------------------------------------------------------------- first layer
 // The bucket and mirroring a view uses when its king stands on kingSquare: bucket * 2 + mirrored.
@@ -220,6 +274,28 @@ int evaluate(const Board& board) {
     int64_t output = outBias;
     for (int i = 0; i < hidden2; i++) output += int64_t(outWeights[i]) * h2[i];
     return int(output * 400 / (1024 * 255));
+}
+
+// The head's hidden layer is worked out once per position; each quiet move then costs one short dot
+// product with the row for its piece and destination (mover-relative, 0 = a8 from the mover's view).
+void policyScores(const Board& board, const MoveList& list, int32_t* out) {
+    const Accumulator& a = current(board);
+    alignas(32) int16_t input[2 * ACC_MAX];
+    clipTo255(a.values[board.side], input, hidden);
+    clipTo255(a.values[board.side ^ 1], input + hidden, hidden);
+
+    alignas(32) int16_t h[64];
+    for (int j = 0; j < policyWidth; j++) {
+        int32_t sum = pb1[j] + dot(&pw1[size_t(j) * size_t(policyInputs)], input, policyInputs);
+        h[j] = int16_t(std::clamp(sum >> 8, 0, 255));
+    }
+    int flip = board.side == WHITE ? 56 : 0;
+    for (int i = 0; i < list.size; i++) {
+        Move m = list.moves[i];
+        if (board.isCapture(m) || promoOf(m)) { out[i] = 0; continue; }
+        int o = (typeOf(board.squares[fromSq(m)]) - 1) * 64 + (toSq(m) ^ flip);
+        out[i] = pb2[o] + dot(&pw2[size_t(o) * size_t(policyWidth)], h, policyWidth);
+    }
 }
 
 }  // namespace nnue

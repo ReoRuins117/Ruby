@@ -130,10 +130,14 @@ class RubyNet(nn.Module):
             nn.init.constant_(self.l1.bias, 0.5)        # start inside the clipped ReLU's active range
             nn.init.constant_(self.l2.bias, 0.5)
 
-    def forward(self, boards):
+    def accumulator(self, boards):
+        """The clipped feature layer, mover's half first: the input of l1 (and of train_policy.py's head)."""
         us, them = perspectives(boards, self.buckets)
         a = torch.cat([self.ft(us), self.ft(them)], 1) + self.ft_bias.repeat(2)
-        a = a.clamp(0, 1)
+        return a.clamp(0, 1)
+
+    def forward(self, boards):
+        a = self.accumulator(boards)
         h = self.l1(a).clamp(0, 1)
         h = self.l2(h).clamp(0, 1)
         return self.out(h).squeeze(1)
@@ -314,14 +318,28 @@ def quantise(model):
                 out_b=int_array(model.out.bias, Q_FT * Q_OUT, np.int32))
 
 
-def write_weights(q, path):
+def weights_bytes(q):
+    """The export file's exact contents."""
     inputs, hidden = q["ft_w"].shape
     version = 1 if inputs == NUM_FEATURES else 2
+    parts = [struct.pack("<4sIIII", b"RUBY", version, inputs, hidden, HIDDEN2)]
+    for name in ("ft_w", "ft_b", "l1_w", "l1_b", "l2_w", "l2_b", "out_w", "out_b"):
+        parts.append(q[name].astype(q[name].dtype.newbyteorder("<")).tobytes())
+    return b"".join(parts)
+
+
+def fnv1a64(data):
+    """64-bit FNV-1a, the fingerprint nnue.cpp takes of a network file (policy heads must match it)."""
+    h = 0xCBF29CE484222325
+    for byte in data:                                # a few seconds for a 6 MB network; done once per run
+        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def write_weights(q, path):
     tmp = path + ".tmp"
     with open(tmp, "wb") as fh:
-        fh.write(struct.pack("<4sIIII", b"RUBY", version, inputs, hidden, HIDDEN2))
-        for name in ("ft_w", "ft_b", "l1_w", "l1_b", "l2_w", "l2_b", "out_w", "out_b"):
-            fh.write(q[name].astype(q[name].dtype.newbyteorder("<")).tobytes())
+        fh.write(weights_bytes(q))
     os.replace(tmp, path)
 
 

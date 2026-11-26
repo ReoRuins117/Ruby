@@ -9,6 +9,9 @@ convert_binpack.py - Stockfish .binpack training data -> Ruby's shard format (sa
 
 Output shards (in --out-dir, default parsed_bp/) hold boards, cp, res, ply, flags, h exactly like parse_pgn.py's,
 with the same filters (skip the first --min-ply plies, positions in check, insufficient material, |cp| >= --max-eval).
+They also hold `move` (uint16), the move played from the position, for train_policy.py: from | to << 6, both in
+the board's own mover-relative squares (0 = a8 from the mover's view). It is always quiet, since positions whose
+move is a capture or promotion are dropped. Shards written before this column existed simply lack it.
 Merge them with:  python parse_pgn.py finalize --more-dirs parsed_bp
 
 Format reader: written from the description in Stockfish's docs/binpack.md and from Sopel97's
@@ -264,6 +267,12 @@ def encode(board):
     return out
 
 
+def encode_move(board, move):
+    """from | to << 6 in encode()'s mover-relative squares (a8 = 0 from the mover's view)."""
+    flip = 0 if board.turn == chess.BLACK else 56
+    return (move.from_square ^ flip) | ((move.to_square ^ flip) << 6)
+
+
 def hashes(codes):
     from parse_pgn import ZOBRIST
     return np.bitwise_xor.reduce(ZOBRIST[np.arange(64), codes.astype(np.intp)], axis=1)
@@ -281,7 +290,7 @@ def wanted(board, move, score, ply, a):
 
 def convert_chunk(job):
     path, off, size, a = job
-    codes, cp, res, ply_l, flags = [], [], [], [], []
+    codes, cp, res, ply_l, flags, moves = [], [], [], [], [], []
     k = 0
     lim = a.max_eval * 100
     try:
@@ -296,17 +305,17 @@ def convert_chunk(job):
                 continue
             noisy = board.is_capture(move) or move.promotion is not None
             codes.append(encode(board)); cp.append(c); res.append(r)
-            ply_l.append(min(ply, 255)); flags.append(1 if noisy else 0)
+            ply_l.append(min(ply, 255)); flags.append(1 if noisy else 0); moves.append(encode_move(board, move))
     except DecodeError as e:
         # A wrong move may already have been accepted a little before the check caught it, so drop the chunk.
         return dict(bad=f"chunk at byte {off}: {e}", **{k: np.zeros((0, 64) if k == "boards" else 0, t)
                     for k, t in (("boards", np.uint8), ("cp", np.int16), ("res", np.int8), ("ply", np.uint8),
-                                 ("flags", np.uint8), ("h", np.uint64))})
+                                 ("flags", np.uint8), ("h", np.uint64), ("move", np.uint16))})
     n = len(cp)
     boards = np.stack(codes) if n else np.zeros((0, 64), np.uint8)
     return dict(boards=boards, cp=np.array(cp, np.int16), res=np.array(res, np.int8),
                 ply=np.array(ply_l, np.uint8), flags=np.array(flags, np.uint8),
-                h=hashes(boards) if n else np.zeros(0, np.uint64))
+                h=hashes(boards) if n else np.zeros(0, np.uint64), move=np.array(moves, np.uint16))
 
 
 # ----------------------------------------------------------------------------- commands
@@ -411,7 +420,7 @@ def cmd_convert(a):
     def flush(chunks_done):
         nonlocal parts, n_parts, nxt
         if parts:
-            data = {k: np.concatenate([p[k] for p in parts]) for k in COLS + ("h",)}
+            data = {k: np.concatenate([p[k] for p in parts]) for k in COLS + ("h", "move")}
             tmp = os.path.join(out_dir, f"shard_{nxt:05d}.npz.tmp")
             with open(tmp, "wb") as fh:
                 np.savez(fh, **data)

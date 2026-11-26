@@ -9,6 +9,8 @@
 //   tbtest               ask the Lichess tablebase about a sample endgame
 //   bench                search some positions and report speed
 //   tunables             list the tunable search numbers (name, int, value, min, max, step, rate) for SPSA
+//   policy               say whether a policy head (ruby_policy.bin) is loaded and used
+//   cutstats             move-ordering stats since the last call (builds made with -DCUTSTATS only)
 //   eval, d              show the current position's eval or FEN
 #include "board.h"
 #include "book.h"
@@ -20,6 +22,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <vector>
 #include <random>
 #include <iostream>
 #include <sstream>
@@ -46,7 +49,7 @@ static const Level LEVELS[] = {
 };
 static const int NUM_LEVELS = 4;
 static int level = NUM_LEVELS - 1;
-static std::string evalFile, bookFile;
+static std::string evalFile, bookFile, policyFile;
 
 static std::string exeFolder() {
 #ifdef _WIN32
@@ -66,6 +69,14 @@ static void waitForSearch() {
 static void loadNetwork() {
     if (nnue::load(evalFile)) std::cout << "info string loaded network " << evalFile << std::endl;
     else std::cout << "info string ERROR could not load network " << evalFile << std::endl;
+    if (nnue::policyLoaded() && !nnue::policyReady())
+        std::cout << "info string the policy head was made for another network: not used" << std::endl;
+}
+
+static void loadPolicy() {
+    if (nnue::loadPolicy(policyFile)) std::cout << "info string loaded policy head " << policyFile << std::endl;
+    else if (nnue::policyLoaded()) std::cout << "info string policy head " << policyFile << " was made for another network: not used" << std::endl;
+    else std::cout << "info string ERROR no usable policy head in " << policyFile << " (ordering without it)" << std::endl;
 }
 
 // ---------------------------------------------------------------- UCI commands
@@ -182,6 +193,7 @@ static void setOption(std::istringstream& in) {
     else if (name == "OwnBook") useBook = value == "true";
     else if (name == "Tablebase") useTablebase = value == "true";
     else if (name == "EvalFile") { evalFile = value; loadNetwork(); }
+    else if (name == "PolicyFile") { policyFile = value; loadPolicy(); }
     else if (name == "BookFile") { bookFile = value; book::load(bookFile); }
     else if (name == "Level") {
         for (int i = 0; i < NUM_LEVELS; i++)
@@ -384,6 +396,8 @@ int main() {
     evalFile = folder + "ruby_small.bin";
     bookFile = folder + "..\\Opening_Book.json";
     nnue::load(evalFile);
+    policyFile = folder + "ruby_policy.bin";
+    nnue::loadPolicy(policyFile);                     // optional: without it, ordering is as before
 
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -400,6 +414,7 @@ int main() {
                       << "option name OwnBook type check default true\n"
                       << "option name Tablebase type check default true\n"
                       << "option name EvalFile type string default " << evalFile << "\n"
+                      << "option name PolicyFile type string default " << policyFile << "\n"
                       << "option name BookFile type string default " << bookFile << "\n"
                       << "option name Level type combo default uncle_sam"
                       << " var blunderbuss var furious_chicken var squidinator var uncle_sam\n";
@@ -442,6 +457,22 @@ int main() {
             evalTest(path);
         } else if (cmd == "updatetest") { updateTest();
         } else if (cmd == "bench") { bench();
+        } else if (cmd == "policy") {
+            std::cout << (nnue::policyReady() ? "policy head in use: " : nnue::policyLoaded()
+                          ? "policy head made for another network, not used: " : "no policy head: ")
+                      << policyFile << std::endl;
+            if (nnue::policyReady()) {                  // the current position's quiet moves, best first
+                MoveList list;
+                board.legalMoves(list);
+                int32_t logits[256];
+                nnue::policyScores(board, list, logits);
+                std::vector<std::pair<int32_t, Move>> quiet;
+                for (int i = 0; i < list.size; i++)
+                    if (!board.isCapture(list.moves[i]) && !promoOf(list.moves[i])) quiet.push_back({logits[i], list.moves[i]});
+                std::sort(quiet.begin(), quiet.end(), [](auto& x, auto& y) { return x.first > y.first; });
+                for (auto& [logit, m] : quiet) std::cout << moveToUci(m) << " " << logit << "\n";
+                std::cout << std::flush;
+            }
 #ifdef CUTSTATS
         } else if (cmd == "cutstats") { waitForSearch(); search::printCutStats();
 #endif

@@ -200,7 +200,9 @@ static int scoreFromTable(int score, int ply) {
     X(BonusSub,      100,    0,   300,  15)                                                    \
     X(BonusMax,     1600,  800,  3000, 100)                                                    \
     X(BonusMargin,    80,   20,   200,  10)  /* cutoffs this far above beta count a ply more */ \
-    X(AspWindow,      20,    8,    60,   3)  /* first aspiration window half-width */
+    X(AspWindow,      20,    8,    60,   3)  /* first aspiration window half-width */            \
+    X(PolicyMul,    4000,    0, 16000, 500)  /* policy head: ordering bonus per 1.0 logit */    \
+    X(PolicyDepth,     6,    1,    16,   1)  /* policy head: used at this depth and deeper */
 
 namespace tune {
 #define RUBY_DEFINE(name, value, lo, hi, step) static int name = value;
@@ -345,6 +347,23 @@ struct Worker {
             } else {
                 scores[i] = quietScore(m, piece, ply);
             }
+        }
+    }
+
+    // With a policy head (nnue.h): nudge the order of the plain quiet moves - not the hash move,
+    // killers or counter move - by how likely the head thinks each one is to be best. Only their
+    // order among themselves changes, since the bonus is far smaller than the gaps between groups.
+    void addPolicy(const MoveList& list, int* scores, Move ttMove, int ply) {
+        int32_t logits[256];
+        nnue::policyScores(board, list, logits);
+        Stack* s = ss(ply);
+        Move counter = counterMoves[ss(ply - 1)->piece][ss(ply - 1)->to];
+        for (int i = 0; i < list.size; i++) {
+            Move m = list.moves[i];
+            if (m == ttMove || board.isCapture(m) || promoOf(m) || m == s->killers[0] || m == s->killers[1]
+                || m == counter)
+                continue;
+            scores[i] += int(int64_t(logits[i]) * tune::PolicyMul / 65280);
         }
     }
 
@@ -608,6 +627,8 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool cutNode) {
     board.generate(list);
     int scores[256];
     scoreMoves(list, scores, ttMove, ply);
+    if (depth >= tune::PolicyDepth && !inCheck && tune::PolicyMul && nnue::policyReady())
+        addPolicy(list, scores, ttMove, ply);
 
     Move quietsTried[64], noisyTried[32];
     int quietCount = 0, noisyCount = 0;
