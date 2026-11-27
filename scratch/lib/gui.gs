@@ -11,6 +11,14 @@ list TARGETS;
 list GAME_UCI;
 list PV_LINES;
 list TIMES = ["1", "3", "10", "30"];
+# The positions engine/main.cpp's bench searches.
+list BENCH_FENS = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+];
+list BENCH_SAVE;
 
 %define SQ 40
 %define BX0 -230
@@ -216,11 +224,14 @@ proc draw_panel {
     if you_play == 1 { who = "BLACK"; } elif you_play == 2 { who = "BOTH"; }
     draw_button "YOU " & who, PANEL_X + 33, -88, 66, 0;
     draw_button "TIME " & TIMES[time_idx] & "S", PANEL_X + 103, -88, 66, 0;
-    draw_text_centered "DRAG OR CLICK A PIECE", cx, -122, 0.95, COL_DIM;
-    draw_text_centered "TO MOVE IT", cx, -134, 0.95, COL_DIM;
+    if benching == 1 { draw_button "STOP", PANEL_X + 33, -112, 66, 1; }
+    else { draw_button "BENCH", PANEL_X + 33, -112, 66, 0; }
+    draw_text_centered bench_text, PANEL_X + 103, -115.5, 1.1, COL_DIM;
+    draw_text_centered "DRAG OR CLICK A PIECE", cx, -138, 0.95, COL_DIM;
+    draw_text_centered "TO MOVE IT", cx, -150, 0.95, COL_DIM;
     if use_nnue == 0 {
-        draw_text_centered "FASTER AND STRONGER", cx, -154, 0.95, COL_DIM;
-        draw_text_centered "IN TURBOWARP", cx, -166, 0.95, COL_DIM;
+        draw_text_centered "FASTER AND STRONGER", cx, -164, 0.95, COL_DIM;
+        draw_text_centered "IN TURBOWARP", cx, -176, 0.95, COL_DIM;
     }
 }
 
@@ -384,6 +395,63 @@ on "engine_go" {
     redraw;
 }
 
+# The engine's bench: each position searched to a fixed depth from empty tables, so the total node
+# count is the same on every run of the same build (a check that nothing changed), and the speed is
+# nodes over search time. The game is put back afterwards by replaying its moves.
+on "bench_go" {
+    stop_req = 0;
+    abort_think = 0;
+    delete BENCH_SAVE;
+    bi = 1;
+    repeat hp { add U_move[bi] to BENCH_SAVE; bi += 1; }
+    bench_depth = 9;
+    if use_nnue == 0 { bench_depth = 6; }
+    soft_ms = -1; hard_ms = -1; max_depth = bench_depth; node_limit = 0;
+    bench_nodes = 0;
+    bench_ms = 0;
+    info_book = 0;
+    bi = 1;
+    repeat length BENCH_FENS {
+        if abort_think == 0 {
+            bench_text = "POS " & bi & "/" & length BENCH_FENS;
+            status1 = "BENCHMARK";
+            status2 = "DEPTH " & bench_depth & " POSITION " & bi;
+            set_fen BENCH_FENS[bi];
+            clear_hash;
+            info_depth = 0;
+            delete PV_LINES;
+            redraw;
+            engine_think 0;
+            bench_nodes += nodes;
+            bench_ms += NOW_MS;
+        }
+        bi += 1;
+    }
+    set_startpos;
+    bi = 1;
+    repeat length BENCH_SAVE { make BENCH_SAVE[bi]; acc_reset; bi += 1; }
+    acc_reset;
+    clear_hash;
+    info_depth = 0;
+    delete PV_LINES;
+    benching = 0;
+    thinking = 0;
+    set_status;
+    if abort_think == 0 {
+        if bench_ms < 1 { bench_ms = 1; }
+        format_count bench_nodes * 1000 / bench_ms;
+        bench_text = COUNT_TEXT & " N/S";
+        if game_over == 0 {
+            status1 = COUNT_TEXT & " NODES/S";
+            status2 = bench_nodes & " NODES " & round(bench_ms / 100) / 10 & "S";
+        }
+    } else {
+        bench_text = "STOPPED";
+    }
+    abort_think = 0;
+    redraw;
+}
+
 # ---------------------------------------------------------------- input
 proc click_panel x, y {
     local col = 0;
@@ -393,7 +461,10 @@ proc click_panel x, y {
     if abs($y + 40) <= 10 { row = 1; }
     if abs($y + 64) <= 10 { row = 2; }
     if abs($y + 88) <= 10 { row = 3; }
+    if abs($y + 112) <= 10 { row = 4; }
     if col == 0 or row == 0 { stop_this_script; }
+    # Any button stops a running bench (and does nothing else).
+    if benching == 1 { stop_req = 1; abort_think = 1; stop_this_script; }
     if row == 1 and col == 1 {
         pending = "new";
     } elif row == 1 and col == 2 {
@@ -408,6 +479,8 @@ proc click_panel x, y {
         if you_play == 1 { flip = 1; }
     } elif row == 3 and col == 2 {
         time_idx = time_idx % length TIMES + 1;
+    } elif row == 4 and col == 1 {
+        pending = "bench";
     }
     if thinking == 1 and pending != "" { stop_req = 1; abort_think = 1; }
 }
@@ -496,10 +569,18 @@ nowarp proc gui_loop {
                 set_status;
                 redraw;
             }
+            if pending == "bench" {
+                pending = "";
+                thinking = 1;
+                benching = 1;
+                sel = 0; promo_from = 0;
+                delete TARGETS;
+                broadcast "bench_go";
+            }
             engine_turn = 0;
             if game_over == 0 and you_play != 2 and side != you_play { engine_turn = 1; }
             if pending == "go" { pending = ""; if game_over == 0 { engine_turn = 1; } }
-            if engine_turn == 1 and promo_from == 0 and dragging == 0 {
+            if engine_turn == 1 and thinking == 0 and promo_from == 0 and dragging == 0 {
                 thinking = 1;
                 sel = 0;
                 delete TARGETS;
@@ -527,6 +608,8 @@ proc gui_start {
     info_book = 0;
     stop_req = 0;
     abort_think = 0;
+    benching = 0;
+    bench_text = "";
     new_game;
     redraw;
 }

@@ -30,6 +30,11 @@ Drag a piece, or click it and then its destination. The buttons start a new game
 take back your last move (and Ruby's reply), make Ruby move now, choose your side (White, Black,
 or Both to play both sides yourself) and set Ruby's thinking time (1, 3, 10 or 30 seconds).
 
+**Bench** runs the engine's `bench`: the same four positions, each searched from empty tables to
+depth 9 (depth 6 in vanilla Scratch), and shows the speed in nodes per second, with the total
+nodes and search time. The node count is the same on every run of the same build, so a different
+one means the search changed. Any button stops it, and the game in progress comes back afterwards.
+
 ## What it keeps from the C++ engine
 
 Everything in `search.cpp` except threads and tablebases: iterative deepening with aspiration
