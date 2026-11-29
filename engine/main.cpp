@@ -33,6 +33,11 @@ static Board board;
 static std::thread worker;
 static bool useBook = true, useTablebase = true;
 static int64_t moveOverhead = 50;                   // spare milliseconds per move for GUI and network delays
+static int64_t moveLag = 0;                         // real clock each move costs beyond thinking (network,
+                                                    // GUI); a reserve is kept for every move still to come
+static int timeMoves = 35;                          // plan for this many more moves when the GUI doesn't say
+static int timeOppPct = 50;                         // how much the clock lead over the opponent stretches the budget
+static int64_t tbMinTime = 1000;                    // only ask the online tablebase with more time than this (ms)
 static std::string syzygyPath = "<empty>";
 
 // Strength levels, weakest first. The last plays at full strength; the others score every move with
@@ -110,18 +115,30 @@ static void go(std::istringstream& in) {
     }
     limits.depth = std::clamp(limits.depth, 1, search::MAX_PLY - 1);
 
-    // Time: aim for about 1/35 of the clock plus most of the increment. The search stretches or
-    // shrinks that by how settled it is, but never past the hard limit, which keeps a reserve.
+    // Time: plan for about TimeMoves more moves. The pool is the clock plus the increments still to
+    // come, minus MoveLag for each of those moves. Without an increment that lag is a fixed cost per
+    // move that thinking faster can't avoid (about 0.2 s a move on Lichess), so keeping it in reserve
+    // stops long games from flagging. A clock lead over the opponent stretches the budget and a
+    // deficit shrinks it. The search then stretches or shrinks that by how settled it is, but never
+    // past the hard limit.
     int64_t remaining = time[board.side], inc = increment[board.side];
+    int64_t theirs = time[!board.side], theirInc = increment[!board.side];
     if (moveTime >= 0) {
         limits.hardMs = std::max<int64_t>(moveTime - moveOverhead, 1);   // a fixed time: use all of it
     } else if (remaining >= 0) {
         int64_t usable = std::max<int64_t>(remaining - moveOverhead, 1);
-        int mtg = movesToGo > 0 ? std::min(movesToGo, 50) : 35;
-        int64_t base = usable / mtg + inc * 3 / 4;
+        int mtg = movesToGo > 0 ? std::min(movesToGo, 50) : timeMoves;
+        int64_t pool = std::max<int64_t>(usable + inc * (mtg - 1) - moveLag * (mtg + 2), 1);
+        double factor = 1.0;
+        if (theirs > 0 && movesToGo == 0) {
+            double ratio = double(remaining + inc * mtg) / double(theirs + theirInc * mtg);
+            factor = std::clamp(1.0 + timeOppPct / 100.0 * (ratio - 1.0), 0.75, 1.33);
+        }
+        int64_t base = int64_t(double(pool) / mtg * factor);
         if (usable < 3 * inc) base = usable / 4;           // nearly flagging: the increment is all we have
         limits.softMs = std::max<int64_t>(std::min(base, usable / 3), 1);
         limits.hardMs = std::max<int64_t>(std::min(base * 4, usable / (movesToGo == 1 ? 2 : 4)), limits.softMs);
+        std::cout << "info string time soft " << limits.softMs << " hard " << limits.hardMs << std::endl;
     }
 
     search::stopRequested = false;
@@ -143,11 +160,14 @@ static void go(std::istringstream& in) {
                 if (board.pieceCount() <= syzygy::largest() && syzygy::probeRoot(board, tbMove, category)) {
                     choice = tbMove;
                     std::cout << "info string syzygy says " << category << std::endl;
-                } else if (useTablebase && (moveTime >= 0 ? moveTime : remaining) > 10000 && board.pieceCount() <= 7
-                           && tablebase::probe(board, tbMove, category)) {
+                } else if (int64_t avail = moveTime >= 0 ? moveTime : remaining;
+                           useTablebase && avail > tbMinTime && board.pieceCount() <= 7
+                           && tablebase::probe(board, tbMove, category, int(std::clamp<int64_t>(avail / 8, 250, 1000)))) {
                     choice = tbMove;
                     std::cout << "info string online tablebase says " << category << std::endl;
                 }
+                if (choice == NO_MOVE && useTablebase && board.pieceCount() <= 9 && board.pieceCount() > 7)
+                    tablebase::warm();                       // 7 pieces is near: have the connection ready
             }
         }
         Move ponderMove = NO_MOVE;
@@ -173,6 +193,10 @@ static void setOption(std::istringstream& in) {
     if (name == "Hash") search::setHashMb(std::atoi(value.c_str()));
     else if (name == "Threads") search::setThreads(std::atoi(value.c_str()));
     else if (name == "MoveOverhead") moveOverhead = std::max(0, std::atoi(value.c_str()));
+    else if (name == "MoveLag") moveLag = std::clamp(std::atoi(value.c_str()), 0, 2000);
+    else if (name == "TimeMoves") timeMoves = std::clamp(std::atoi(value.c_str()), 10, 80);
+    else if (name == "TimeOppPct") timeOppPct = std::clamp(std::atoi(value.c_str()), 0, 200);
+    else if (name == "TablebaseMinTime") tbMinTime = std::clamp(std::atoi(value.c_str()), 0, 600000);
     else if (name == "Ponder") {}                   // nothing to set: "go ponder" says when to ponder
     else if (name == "SyzygyPath") {
         syzygyPath = value;
@@ -372,10 +396,18 @@ static void bookTest() {
 static void tablebaseTest() {
     Board test;
     test.setFen("4k3/6KP/8/8/8/8/7p/8 w - - 0 1");
-    Move m;
-    std::string category;
-    if (tablebase::probe(test, m, category)) std::cout << moveToUci(m) << " (" << category << "), expected h7h8q (win)" << std::endl;
-    else std::cout << "No tablebase answer (offline?)" << std::endl;
+    // Warm-up first, as a game does at 8-9 pieces, then two lookups: both should cost about one round trip.
+    tablebase::warm();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    for (int i = 0; i < 2; i++) {
+        Move m;
+        std::string category;
+        auto start = std::chrono::steady_clock::now();
+        bool ok = tablebase::probe(test, m, category, 1000);
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        if (ok) std::cout << moveToUci(m) << " (" << category << "), expected h7h8q (win), " << ms << " ms" << std::endl;
+        else std::cout << "No tablebase answer (offline?) after " << ms << " ms" << std::endl;
+    }
 }
 
 // ---------------------------------------------------------------- main loop
@@ -396,6 +428,10 @@ int main() {
                       << "option name Threads type spin default 1 min 1 max 64\n"
                       << "option name Ponder type check default false\n"
                       << "option name MoveOverhead type spin default 50 min 0 max 5000\n"
+                      << "option name MoveLag type spin default 0 min 0 max 2000\n"
+                      << "option name TimeMoves type spin default 35 min 10 max 80\n"
+                      << "option name TimeOppPct type spin default 50 min 0 max 200\n"
+                      << "option name TablebaseMinTime type spin default 1000 min 0 max 600000\n"
                       << "option name SyzygyPath type string default <empty>\n"
                       << "option name OwnBook type check default true\n"
                       << "option name Tablebase type check default true\n"

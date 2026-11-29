@@ -1,21 +1,44 @@
 // tablebase.cpp - see tablebase.h
 // Uses WinHTTP, which is built into Windows, so no extra library is needed.
 #include "tablebase.h"
+#include <atomic>
 #include <chrono>
+#include <mutex>
+#include <thread>
+
+// One request at a time: the background warm-up and a real lookup share the connection.
+static std::timed_mutex netLock;
+static std::atomic<int64_t> lastReplyMs{-1000000};   // steady-clock ms of the last good reply
+static std::atomic<bool> warming{false};
+static int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 #ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
 
-static std::string httpGet(const std::wstring& path) {
+// The session and connection stay open, so WinHTTP keeps the secure connection alive between
+// lookups instead of paying for a name lookup and handshake every time (about 0.7 s from here).
+static HINTERNET session = nullptr, connection = nullptr;
+
+static void closeConnection() {
+    if (connection) WinHttpCloseHandle(connection);
+    if (session) WinHttpCloseHandle(session);
+    connection = session = nullptr;
+}
+
+static std::string httpGet(const std::wstring& path, int timeoutMs) {
     std::string body;
-    HINTERNET session = WinHttpOpen(L"Ruby-chess-engine", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) return body;
-    WinHttpSetTimeouts(session, 1000, 1000, 1000, 1500);   // never let a slow network eat much clock
-    HINTERNET connection = WinHttpConnect(session, L"tablebase.lichess.ovh", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!session) {
+        session = WinHttpOpen(L"Ruby-chess-engine", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!session) return body;
+        connection = WinHttpConnect(session, L"tablebase.lichess.ovh", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    }
     HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (request) WinHttpSetTimeouts(request, timeoutMs, timeoutMs, timeoutMs, timeoutMs);   // never eat much clock
     DWORD status = 0, statusSize = sizeof(status);
     if (request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
         && WinHttpReceiveResponse(request, nullptr)
@@ -27,12 +50,12 @@ static std::string httpGet(const std::wstring& path) {
         while (WinHttpReadData(request, buffer, sizeof(buffer), &got) && got) body.append(buffer, got);
     }
     if (request) WinHttpCloseHandle(request);
-    if (connection) WinHttpCloseHandle(connection);
-    WinHttpCloseHandle(session);
+    if (body.empty()) closeConnection();             // start fresh next time
+    else lastReplyMs = nowMs();
     return body;
 }
 #else
-static std::string httpGet(const std::wstring&) { return ""; }
+static std::string httpGet(const std::wstring&, int) { return ""; }
 #endif
 
 static std::string valueAfter(const std::string& text, const std::string& label, size_t from, size_t& end) {
@@ -45,14 +68,19 @@ static std::string valueAfter(const std::string& text, const std::string& label,
 
 namespace tablebase {
 
-bool probe(Board& board, Move& out, std::string& category) {
+bool probe(Board& board, Move& out, std::string& category, int timeoutMs) {
     using Clock = std::chrono::steady_clock;
     static Clock::time_point retryAfter = Clock::now();
     if (board.pieceCount() > 7 || board.castling || Clock::now() < retryAfter) return false;
 
     std::wstring path = L"/standard?fen=";
     for (char c : board.fen()) path += c == ' ' ? L'_' : wchar_t(c);
-    std::string reply = httpGet(path);
+    std::string reply;
+    {
+        std::unique_lock<std::timed_mutex> lock(netLock, std::defer_lock);
+        if (!lock.try_lock_for(std::chrono::milliseconds(timeoutMs))) return false;   // warm-up still busy
+        reply = httpGet(path, timeoutMs);
+    }
     if (reply.empty()) {
         retryAfter = Clock::now() + std::chrono::seconds(30);   // offline or rate limited: don't keep waiting
         return false;
@@ -66,6 +94,15 @@ bool probe(Board& board, Move& out, std::string& category) {
     category = valueAfter(reply.substr(0, movesAt), "\"category\":\"", 0, end);
     if (category.empty() || category == "unknown") return false;
     return board.parseUci(valueAfter(reply, "\"uci\":\"", movesAt, end), out);
+}
+
+void warm() {
+    if (nowMs() - lastReplyMs < 20000 || warming.exchange(true)) return;
+    std::thread([] {
+        std::lock_guard<std::timed_mutex> lock(netLock);
+        httpGet(L"/standard?fen=8/8/8/8/8/8/8/K1k5_w_-_-_0_1", 2000);   // tiny lookup: just opens the connection
+        warming = false;
+    }).detach();
 }
 
 }  // namespace tablebase
