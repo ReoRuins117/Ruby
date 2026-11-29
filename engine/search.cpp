@@ -146,29 +146,29 @@ static int scoreFromTable(int score, int ply) {
 // The defaults come from an SPSA run of 6,000 game pairs at 8+0.08 (November 2026).
 #define RUBY_TUNABLES(X)                                                                     \
     X(QsFutility,    157,    0,   400,  20)  /* qsearch: skip captures this far below alpha */ \
-    X(RazorBase,     197,    0,   600,  30)  /* razoring margin: base + mul * depth */         \
-    X(RazorMul,      255,   50,   600,  30)                                                    \
+    X(RazorBase,     194,    0,   600,  30)  /* razoring margin: base + mul * depth */         \
+    X(RazorMul,      253,   50,   600,  30)                                                    \
     X(RfpDepth,        8,    3,    14,   1)  /* reverse futility: deepest depth used */       \
-    X(RfpMargin,      77,   30,   200,   8)  /* reverse futility: margin per ply */           \
-    X(NmpBase,         4,    2,     6,   1)  /* null move: R = base + depth / div + ... */    \
+    X(RfpMargin,      73,   30,   200,   8)  /* reverse futility: margin per ply */           \
+    X(NmpBase,         5,    2,     6,   1)  /* null move: R = base + depth / div + ... */    \
     X(NmpDepthDiv,     4,    2,     6,   1)                                                    \
     X(NmpEvalDiv,    195,   80,   400,  20)  /* null move: one more ply per this above beta */ \
     X(ProbcutMargin, 200,   80,   400,  20)                                                    \
     X(LmpBase,         4,    1,     8,   1)  /* late move pruning after (base + depth^2) */    \
-    X(FutBase,       101,    0,   300,  15)  /* futility margin: base + mul * lmrDepth */      \
-    X(FutMul,        122,   40,   250,  12)                                                    \
-    X(HistPrune,    3063, 1000,  8000, 300)  /* history pruning below -this * depth */         \
+    X(FutBase,       102,    0,   300,  15)  /* futility margin: base + mul * lmrDepth */      \
+    X(FutMul,        121,   40,   250,  12)                                                    \
+    X(HistPrune,    3022, 1000,  8000, 300)  /* history pruning below -this * depth */         \
     X(SeeQuiet,       26,    5,    60,   4)  /* SEE pruning, quiets: -this * lmrDepth^2 */    \
     X(SeeNoisy,       89,   30,   200,   9)  /* SEE pruning, captures: -this * depth */       \
     X(SingularMul,    20,    5,    50,   3)  /* singular beta: ttScore - this * depth / 10 */ \
-    X(DoubleExt,      25,    5,    80,   4)  /* double extension margin */                    \
+    X(DoubleExt,      26,    5,    80,   4)  /* double extension margin */                    \
     X(LmrBase,        81,    0,   200,   8)  /* reduction: base/100 + ln d ln m / (div/100) */ \
-    X(LmrDiv,        225,  150,   400,  12)                                                    \
-    X(LmrHistDiv,   7968, 3000, 16000, 500)  /* one ply less reduction per this much history */ \
-    X(BonusMul,      176,   60,   300,  12)  /* history bonus: min(mul * depth - sub, max) */ \
-    X(BonusSub,      108,    0,   300,  15)                                                    \
-    X(BonusMax,     1613,  800,  3000, 100)                                                    \
-    X(BonusMargin,    82,   20,   200,  10)  /* cutoffs this far above beta count a ply more */ \
+    X(LmrDiv,        221,  150,   400,  12)                                                    \
+    X(LmrHistDiv,   7880, 3000, 16000, 500)  /* one ply less reduction per this much history */ \
+    X(BonusMul,      182,   60,   300,  12)  /* history bonus: min(mul * depth - sub, max) */ \
+    X(BonusSub,      107,    0,   300,  15)                                                    \
+    X(BonusMax,     1598,  800,  3000, 100)                                                    \
+    X(BonusMargin,    81,   20,   200,  10)  /* cutoffs this far above beta count a ply more */ \
     X(AspWindow,      18,    8,    60,   3)  /* first aspiration window half-width */
 
 namespace tune {
