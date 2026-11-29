@@ -27,6 +27,7 @@ std::atomic<bool> pondering{false};
 static std::atomic<bool> stopAll{false};
 static std::atomic<int64_t> clockStart{0};            // when the time limits started counting
 static Limits limit;
+static int rootSide = WHITE;                          // the side the engine is playing this search
 
 static int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -169,7 +170,9 @@ static int scoreFromTable(int score, int ply) {
     X(BonusSub,      107,    0,   300,  15)                                                    \
     X(BonusMax,     1598,  800,  3000, 100)                                                    \
     X(BonusMargin,    81,   20,   200,  10)  /* cutoffs this far above beta count a ply more */ \
-    X(AspWindow,      18,    8,    60,   3)  /* first aspiration window half-width */
+    X(AspWindow,      18,    8,    60,   3)  /* first aspiration window half-width */            \
+    X(TbBonus,        15,    0,    60,   4)  /* our side's bonus with TbPieces pieces or fewer */ \
+    X(TbPieces,        7,    3,     7,   1)
 
 namespace tune {
 #define RUBY_DEFINE(name, value, lo, hi, step) static int name = value;
@@ -271,8 +274,14 @@ struct Worker {
         k = (k ^ (k >> 27)) * 0x94D049BB133111EBull;
         return pawnCorr[board.side][(k ^ (k >> 31)) & (CORR_SIZE - 1)];
     }
+    // The static eval: the network's, plus what the pawn correction history has learned. Positions
+    // with TbPieces pieces or fewer get TbBonus for our side: the tablebases play them perfectly from
+    // here, while an opponent without them can still go wrong (like contempt, it favours one side).
     int correct(int raw) {
-        return std::clamp(raw + pawnCorrEntry() / CORR_GRAIN, -TB_BOUND + 1, TB_BOUND - 1);
+        int v = raw + pawnCorrEntry() / CORR_GRAIN;
+        if (tune::TbBonus && board.pieceCount() <= tune::TbPieces)
+            v += board.side == rootSide ? tune::TbBonus : -tune::TbBonus;
+        return std::clamp(v, -TB_BOUND + 1, TB_BOUND - 1);
     }
     void updateCorrection(int depth, int diff) {
         int16_t& e = pawnCorrEntry();
@@ -824,6 +833,7 @@ static void prepare(Worker& w, const Board& board) {
 Result think(Board& board, const Limits& limits, bool verbose) {
     if (workers.empty()) setThreads(1);
     limit = limits;
+    rootSide = board.side;
     stopAll = false;
     generation++;
     clockStart = nowMs();
