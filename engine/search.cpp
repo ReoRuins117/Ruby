@@ -306,7 +306,8 @@ struct Worker {
 
     int quietScore(Move m, int piece, int ply) {
         int to = toSq(m);
-        return history[board.side][fromSq(m)][to] + cont(ply - 1)[piece * 64 + to] + cont(ply - 2)[piece * 64 + to];
+        return history[board.side][fromSq(m)][to] + cont(ply - 1)[piece * 64 + to] + cont(ply - 2)[piece * 64 + to]
+               + cont(ply - 4)[piece * 64 + to];
     }
 
     void updateQuiet(Move m, int piece, int ply, int bonus) {
@@ -314,6 +315,7 @@ struct Worker {
         gravity(history[board.side][fromSq(m)][to], bonus);
         gravity(cont(ply - 1)[piece * 64 + to], bonus);
         gravity(cont(ply - 2)[piece * 64 + to], bonus);
+        gravity(cont(ply - 4)[piece * 64 + to], bonus);
     }
 
     int capturedType(Move m) const {
