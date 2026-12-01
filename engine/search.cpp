@@ -232,6 +232,8 @@ struct Stack {
     Move killers[2] = {NO_MOVE, NO_MOVE};
     int doubleExtensions = 0;
     bool ttPv = false;
+    uint64_t threatKey = 0;                               // position whose threats are stored below
+    Bitboard threats = 0;                                 // squares the opponent attacks there
 };
 
 const int SCORE_TT = 1 << 30, SCORE_GOOD_NOISY = 1 << 28, SCORE_KILLER = 1 << 27, SCORE_BAD_NOISY = -(1 << 28);
@@ -245,7 +247,7 @@ struct Worker {
     Result result;
 
     Stack stackBase[MAX_PLY + 10];
-    int16_t history[2][64][64];
+    int16_t history[2][2][2][64][64];                     // [side][from attacked][to attacked][from][to]
     int16_t captureHistory[13][64][7];
     Move counterMoves[13][64];
     int16_t contHist[13][64][13][64];                     // [previous piece][its square][piece][square]
@@ -304,15 +306,34 @@ struct Worker {
 
     int16_t* cont(int ply) { return &contHist[ss(ply)->piece][ss(ply)->to][0][0]; }
 
+    // Squares the side not to move attacks, worked out once per position and kept on the stack.
+    Bitboard threats(int ply) {
+        Stack* s = ss(ply);
+        if (s->threatKey == board.hash) return s->threats;
+        int them = board.side ^ 1, p0 = them == WHITE ? WP : BP;
+        Bitboard occ = board.occupied(), t = 0, b;
+        for (b = board.pieces[p0]; b;) t |= attacks::pawn[them][popLsb(b)];
+        for (b = board.pieces[p0 + 1]; b;) t |= attacks::knight[popLsb(b)];
+        for (b = board.pieces[p0 + 2] | board.pieces[p0 + 4]; b;) t |= attacks::bishop(popLsb(b), occ);
+        for (b = board.pieces[p0 + 3] | board.pieces[p0 + 4]; b;) t |= attacks::rook(popLsb(b), occ);
+        t |= attacks::king[lsb(board.pieces[p0 + 5])];
+        s->threatKey = board.hash;
+        return s->threats = t;
+    }
+    int16_t& mainHist(Move m, int ply) {
+        Bitboard t = threats(ply);
+        return history[board.side][(t >> fromSq(m)) & 1][(t >> toSq(m)) & 1][fromSq(m)][toSq(m)];
+    }
+
     int quietScore(Move m, int piece, int ply) {
         int to = toSq(m);
-        return history[board.side][fromSq(m)][to] + cont(ply - 1)[piece * 64 + to] + cont(ply - 2)[piece * 64 + to]
+        return mainHist(m, ply) + cont(ply - 1)[piece * 64 + to] + cont(ply - 2)[piece * 64 + to]
                + cont(ply - 4)[piece * 64 + to];
     }
 
     void updateQuiet(Move m, int piece, int ply, int bonus) {
         int to = toSq(m);
-        gravity(history[board.side][fromSq(m)][to], bonus);
+        gravity(mainHist(m, ply), bonus);
         gravity(cont(ply - 1)[piece * 64 + to], bonus);
         gravity(cont(ply - 2)[piece * 64 + to], bonus);
         gravity(cont(ply - 4)[piece * 64 + to], bonus);
