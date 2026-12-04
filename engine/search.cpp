@@ -172,7 +172,11 @@ static int scoreFromTable(int score, int ply) {
     X(BonusMargin,    81,   20,   200,  10)  /* cutoffs this far above beta count a ply more */ \
     X(AspWindow,      18,    8,    60,   3)  /* first aspiration window half-width */            \
     X(TbBonus,        15,    0,    60,   4)  /* our side's bonus with TbPieces pieces or fewer */ \
-    X(TbPieces,        7,    3,     7,   1)
+    X(TbPieces,        7,    3,     7,   1)                                                    \
+    X(Mcts,            0,    0,     1,   1)  /* 1: MCTS at the root, alpha-beta at the leaves */  \
+    X(MctsLeafDepth,   5,    1,    12,   1)  /* MCTS: depth of each leaf's alpha-beta search */   \
+    X(MctsCpuct,     150,   25,   600,  25)  /* MCTS: exploration weight, x100 */                \
+    X(MctsPriorT,    100,   20,   400,  20)  /* MCTS: move-guess softmax temperature, cp */
 
 namespace tune {
 #define RUBY_DEFINE(name, value, lo, hi, step) static int name = value;
@@ -395,6 +399,19 @@ struct Worker {
     int qsearch(int alpha, int beta, int ply);
     int negamax(int depth, int alpha, int beta, int ply, bool cutNode);
     void iterate(bool verbose);
+
+    // Experimental MCTS (UCI option Mcts); see the MCTS section below.
+    struct MctsNode {
+        Move move = NO_MOVE;
+        float prior = 0;
+        int visits = 0;
+        double value = 0;          // sum of results, each from the view of the side that played `move`
+        int first = -1, count = 0; // children: tree[first .. first + count)
+        bool terminal = false;
+        double termValue = 0;      // game result for the side to move, when terminal
+    };
+    void mctsExpand(std::vector<MctsNode>& tree, int index, int ply);
+    void mcts(bool verbose);
 };
 
 static std::vector<std::unique_ptr<Worker>> workers;
@@ -843,6 +860,173 @@ void Worker::iterate(bool verbose) {
     }
 }
 
+// ---------------------------------------------------------------- MCTS (experimental)
+// A tree of the first few plies, grown one position per iteration: walk down by PUCT, score the new
+// position with a short alpha-beta search (MctsLeafDepth), and pass the result back up the path.
+// Move guesses (priors) are a softmax over each move's quiescence score. The root move with the
+// most visits is played. Single thread only.
+static double winChance(int score) {
+    if (score >= TB_BOUND) return 1.0;
+    if (score <= -TB_BOUND) return 0.0;
+    return 1.0 / (1.0 + std::pow(10.0, -score / 400.0));
+}
+
+static int scoreFromChance(double p) {
+    p = std::clamp(p, 0.001, 0.999);
+    return int(std::lround(-400.0 * std::log10(1.0 / p - 1.0)));
+}
+
+void Worker::mctsExpand(std::vector<MctsNode>& tree, int index, int ply) {
+    MoveList legal;
+    board.legalMoves(legal);
+    double scores[256], weights[256], best = -1e9, total = 0;
+    for (int i = 0; i < legal.size; i++) {
+        Move m = legal.moves[i];
+        setMove(ply, m, board.squares[fromSq(m)]);
+        board.make(m);
+        scores[i] = -qsearch(-MATE, MATE, ply + 1);
+        board.unmake();
+        best = std::max(best, scores[i]);
+    }
+    for (int i = 0; i < legal.size; i++) total += weights[i] = std::exp((scores[i] - best) / tune::MctsPriorT);
+    int first = int(tree.size());
+    for (int i = 0; i < legal.size; i++) {
+        MctsNode c;
+        c.move = legal.moves[i];
+        c.prior = float(weights[i] / total);
+        tree.push_back(c);
+    }
+    tree[index].first = first;
+    tree[index].count = legal.size;
+}
+
+void Worker::mcts(bool verbose) {
+    std::vector<MctsNode> tree;
+    tree.reserve(1 << 16);
+    tree.emplace_back();
+    mctsExpand(tree, 0, 0);
+    if (tree[0].count == 0) return;
+
+    // "go depth N" with no other limit: a fixed number of iterations, so it ends.
+    const bool depthOnly = limit.softMs < 0 && !limit.nodes && limit.depth < MAX_PLY - 1;
+    const int maxIterations = depthOnly ? 25 * limit.depth : INT_MAX;
+    const double cpuct = tune::MctsCpuct / 100.0;
+    int path[MAX_PLY + 1], iterations = 0, treeDepth = 0;
+    int64_t lastInfo = 0;
+
+    auto mostVisited = [&](int n) {
+        int best = -1;
+        for (int i = 0; i < tree[n].count; i++) {
+            const MctsNode& c = tree[tree[n].first + i];
+            if (c.terminal && c.termValue == 0.0) return tree[n].first + i;   // mates at once
+            if (best < 0 || c.visits > tree[best].visits || (c.visits == tree[best].visits && c.prior > tree[best].prior))
+                best = tree[n].first + i;
+        }
+        return best;
+    };
+    auto publish = [&](bool print) {
+        int n = 0, len = 0;
+        while (tree[n].count > 0 && len < MAX_PLY) {
+            int c = mostVisited(n);
+            if (c < 0 || (len > 0 && tree[c].visits == 0)) break;
+            pv[0][len++] = tree[c].move;
+            n = c;
+        }
+        pvLength[0] = len;
+        int bestChild = mostVisited(0);
+        const MctsNode& b = tree[bestChild];
+        result.best = b.move;
+        result.ponder = len > 1 ? pv[0][1] : NO_MOVE;
+        result.score = scoreFromChance(b.visits ? b.value / b.visits : 0.5);
+        result.depth = std::max(treeDepth, 1);
+        if (!print) return;
+        int64_t ms = std::max<int64_t>(elapsedMs(), 1);
+        uint64_t nodesNow = totalNodes();
+        std::string line = "info depth " + std::to_string(result.depth) + " seldepth " + std::to_string(selDepth)
+            + " score " + scoreText(result.score) + " nodes " + std::to_string(nodesNow)
+            + " nps " + std::to_string(nodesNow * 1000 / uint64_t(ms)) + " time " + std::to_string(ms) + " pv";
+        for (int i = 0; i < pvLength[0]; i++) line += " " + moveToUci(pv[0][i]);
+        std::printf("%s\ninfo string mcts iterations %d tree %zu\n", line.c_str(), iterations, tree.size());
+        std::fflush(stdout);
+    };
+
+    while (!stopped() && iterations < maxIterations) {
+        // Iterations that end on a finished game search no nodes, so check the limits here too.
+        if (stopRequested.load() || (!pondering.load() && limit.hardMs >= 0 && elapsedMs() >= limit.hardMs)) {
+            stopAll = true;
+            break;
+        }
+        // 1. Walk down: at each position the side to move picks the child with the best PUCT score.
+        int n = 0, ply = 0, len = 0;
+        path[len++] = 0;
+        while (tree[n].count > 0 && !tree[n].terminal && ply < 96) {
+            const MctsNode& node = tree[n];
+            double sq = std::sqrt(double(node.visits) + 1.0);
+            double fpu = (node.visits ? 1.0 - node.value / node.visits : 0.5) - 0.1;   // unvisited children
+            int best = -1;
+            double bestU = -1e9;
+            for (int i = 0; i < node.count; i++) {
+                const MctsNode& c = tree[node.first + i];
+                double q = c.visits ? c.value / c.visits : fpu;
+                double u = q + cpuct * c.prior * sq / (1.0 + c.visits);
+                if (u > bestU) { bestU = u; best = node.first + i; }
+            }
+            Move m = tree[best].move;
+            setMove(ply, m, board.squares[fromSq(m)]);
+            board.make(m);
+            ply++;
+            n = best;
+            path[len++] = n;
+        }
+
+        // 2. Score the position reached, for the side to move there.
+        double v = 0.5;
+        bool ok = true;
+        if (tree[n].terminal) {
+            v = tree[n].termValue;
+        } else if (board.isRepetition() || board.halfmove >= 100 || board.insufficientMaterial()) {
+            tree[n].terminal = true;
+            v = tree[n].termValue = 0.5;
+        } else {
+            MoveList legal;
+            board.legalMoves(legal);
+            if (legal.size == 0) {
+                tree[n].terminal = true;
+                v = tree[n].termValue = board.inCheck() ? 0.0 : 0.5;
+            } else {
+                rootDepth = ply + tune::MctsLeafDepth;
+                int score = negamax(tune::MctsLeafDepth, -MATE, MATE, ply, false);
+                if (stopped()) ok = false;
+                else {
+                    v = winChance(score);
+                    if (tree[n].count == 0) mctsExpand(tree, n, ply);
+                    if (stopped()) ok = false;
+                }
+            }
+        }
+        for (int i = 0; i < ply; i++) board.unmake();
+        if (!ok) break;                                    // an interrupted leaf search proves nothing
+
+        // 3. Back up: each node's value is from the view of the side that played its move.
+        double r = 1.0 - v;
+        for (int i = len - 1; i >= 0; i--) {
+            tree[path[i]].visits++;
+            tree[path[i]].value += r;
+            r = 1.0 - r;
+        }
+        iterations++;
+        treeDepth = std::max(treeDepth, ply);
+        if (ply == 1 && tree[n].terminal && v == 0.0 && !pondering.load() && !depthOnly) break;   // mate in one
+
+        if (!pondering.load() && limit.softMs >= 0 && elapsedMs() >= limit.softMs) break;
+        if (verbose && id == 0 && elapsedMs() - lastInfo >= 1000) {
+            publish(true);
+            lastInfo = elapsedMs();
+        }
+    }
+    publish(verbose && id == 0);
+}
+
 static void prepare(Worker& w, const Board& board) {
     w.board = board;
     w.nodes = 0;
@@ -867,6 +1051,14 @@ Result think(Board& board, const Limits& limits, bool verbose) {
     if (legal.size == 0) return result;
 
     for (auto& w : workers) prepare(*w, board);
+    if (tune::Mcts) {                                      // experimental, single thread
+        workers[0]->mcts(verbose);
+        stopAll = true;
+        result = workers[0]->result;
+        result.nodes = totalNodes();
+        if (result.best == NO_MOVE) result.best = legal.moves[0];
+        return result;
+    }
     std::vector<std::thread> helpers;
     for (size_t i = 1; i < workers.size(); i++) helpers.emplace_back([i] { workers[i]->iterate(false); });
     workers[0]->iterate(verbose);
