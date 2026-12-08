@@ -100,7 +100,7 @@ def parse_games(texts, seen, a, st):
             continue
         hd = game.headers
         r = RES.get(hd.get("Result", "*"))
-        if r is None or "FEN" in hd or hd.get("Variant", "Standard") != "Standard":
+        if r is None or ("FEN" in hd and not a.allow_fen) or hd.get("Variant", "Standard") != "Standard":
             st["skipped_games"] += 1
             continue
         if a.min_elo:
@@ -115,7 +115,7 @@ def parse_games(texts, seen, a, st):
         moves = list(game.mainline_moves())
         for i, mv in enumerate(moves):
             board.push(mv)
-            ply = i + 1
+            ply = board.ply()       # counts from the FEN's move number when the game starts from one
             if ply <= a.min_ply:
                 continue
             check = board.is_check()
@@ -173,18 +173,32 @@ def _init_worker(path, nodes, hash_mb, barrier=None):
         barrier.wait()
 
 
+def encode_move(board, move):
+    """from | to << 6 in encode()'s mover-relative squares (a8 = 0 from the mover's view), as in
+    convert_binpack.py on the policy branch; 0 when there is no move."""
+    import chess
+    if move is None:
+        return 0
+    flip = 0 if board.turn == chess.BLACK else 56
+    return (move.from_square ^ flip) | ((move.to_square ^ flip) << 6)
+
+
 def eval_chunk(fens):
-    """Evaluate FEN strings; returns int32 centipawns from the side to move's view (FAILED on error)."""
+    """Evaluate FEN strings; returns int32 (n, 2): centipawns from the side to move's view (FAILED on
+    error), and Stockfish's best move from the same search encoded by encode_move (the policy target)."""
     global _ENGINE
     import chess, chess.engine
-    out = np.empty(len(fens), np.int32)
+    out = np.zeros((len(fens), 2), np.int32)
     limit = chess.engine.Limit(nodes=_STATE["nodes"])
     for i, fen in enumerate(fens):
         board = chess.Board(fen)
         for attempt in (0, 1):
             try:
-                score = _ENGINE.analyse(board, limit)["score"].pov(board.turn).score(mate_score=32000)
-                out[i] = max(-32000, min(32000, int(score)))
+                info = _ENGINE.analyse(board, limit)
+                score = info["score"].pov(board.turn).score(mate_score=32000)
+                out[i, 0] = max(-32000, min(32000, int(score)))
+                pv = info.get("pv")
+                out[i, 1] = encode_move(board, pv[0] if pv else None)
                 break
             except chess.engine.EngineTerminatedError:
                 try:
@@ -258,7 +272,7 @@ class ShardWriter:
 
     def flush(self, games_done):
         if self.parts:
-            data = {k: np.concatenate([p[k] for p in self.parts]) for k in COLS + ("h",)}
+            data = {k: np.concatenate([p[k] for p in self.parts]) for k in self.parts[0]}   # COLS, h, move
             path = os.path.join(self.dir, f"shard_{self.next:05d}.npz")
             write_atomic(path, lambda fh: np.savez(fh, **data))
             self.next += 1
@@ -313,6 +327,8 @@ def cmd_parse(a):
     os.makedirs(out_dir, exist_ok=True)
     settings = dict(nodes=a.nodes, min_ply=a.min_ply, max_eval=a.max_eval, quiet=a.quiet,
                     keep_checks=a.keep_checks, min_elo=a.min_elo)
+    if a.allow_fen:
+        settings["allow_fen"] = True
     pgn_info = dict(pgn=os.path.basename(pgn), pgn_size=os.path.getsize(pgn))
     prog_path, games_done = os.path.join(out_dir, "progress.json"), 0
     if os.path.exists(prog_path):
@@ -354,11 +370,13 @@ def cmd_parse(a):
                 break
             end, batch, ar = pending.popleft()
             parts = ar.get()
-            cp = np.concatenate(parts) if parts else np.zeros(0, np.int32)
+            both = np.concatenate(parts) if parts else np.zeros((0, 2), np.int32)
+            cp, mv = both[:, 0], both[:, 1]
             failed += int((cp == FAILED).sum())
             ok = np.abs(cp) < a.max_eval * 100          # also drops mates and failed evals
             writer.add(dict(boards=batch["codes"][ok], cp=cp[ok].astype(np.int16), res=batch["res"][ok],
-                            ply=batch["ply"][ok], flags=batch["flags"][ok], h=batch["h"][ok]))
+                            ply=batch["ply"][ok], flags=batch["flags"][ok], h=batch["h"][ok],
+                            move=mv[ok].astype(np.uint16)))
             kept += int(ok.sum()); evaluated += len(cp); last_end = end
             if writer.n >= a.shard_size:
                 writer.flush(last_end)
@@ -465,6 +483,8 @@ def main(argv=None):
         c.add_argument("--min-elo", type=int, default=0, help="skip games where either player is below this rating")
         c.add_argument("--quiet", action="store_true", help="skip positions where the next move is a capture/promotion")
         c.add_argument("--keep-checks", action="store_true", help="keep positions where the mover is in check")
+        c.add_argument("--allow-fen", action="store_true",
+                       help="also read games that start from a FEN header (e.g. engine matches from an opening book)")
         c.add_argument("--chunk", type=int, default=100, help="positions per worker task")
 
     b = sub.add_parser("bench", help="selftest + speed test for different worker counts")
