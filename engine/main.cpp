@@ -461,7 +461,6 @@ int main() {
                       << "option name TablebaseMinTime type spin default 1000 min 0 max 600000\n"
                       << "option name SyzygyPath type string default <empty>\n"
                       << "option name UCI_Chess960 type check default false\n"
-                      << "option name UCI_Chess960 type check default false\n"
                       << "option name OwnBook type check default true\n"
                       << "option name Tablebase type check default true\n"
                       << "option name EvalFile type string default " << evalFile << "\n"
