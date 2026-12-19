@@ -2,6 +2,7 @@
 //
 // Test commands (type these after starting ruby.exe):
 //   perfttest            check move generation against known correct counts
+//   divide <depth>       perft of the current position, split by first move
 //   evaltest <file>      compare evals with the values Python calculated
 //   updatetest           check move-by-move eval updates against evals calculated from scratch
 //   evalspeed            time move-by-move evals along a fixed random walk (compares networks)
@@ -150,7 +151,8 @@ static void go(std::istringstream& in) {
         int ply = (board.fullmove - 1) * 2 + board.side;
         // Book and tablebase are skipped for "go infinite", which means the user wants analysis.
         if (!infinite) {
-            if (useBook && ply < lv.bookPlies && book::pick(board, choice)) {
+            // The book only knows the standard start, so it sits out Chess960 games.
+            if (useBook && !chess960 && ply < lv.bookPlies && book::pick(board, choice)) {
                 std::cout << "info string book move" << std::endl;
             } else if (!full) {
                 choice = search::pickWeak(board, lv.depth, lv.temperature);
@@ -203,6 +205,7 @@ static void setOption(std::istringstream& in) {
         if (syzygy::init(value)) std::cout << "info string syzygy tables up to " << syzygy::largest() << " pieces" << std::endl;
         else if (value != "<empty>" && !value.empty()) std::cout << "info string ERROR no syzygy tables in " << value << std::endl;
     }
+    else if (name == "UCI_Chess960") chess960 = value == "true";
     else if (name == "OwnBook") useBook = value == "true";
     else if (name == "Tablebase") useTablebase = value == "true";
     else if (name == "EvalFile") { evalFile = value; loadNetwork(); }
@@ -231,6 +234,22 @@ static void printTunables(bool asOptions) {
 }
 
 // ---------------------------------------------------------------- test commands
+// Perft of the current position split by first move, in the same form as Stockfish's "go perft",
+// so the two outputs can be compared line by line to find a move generation bug.
+static void divide(int depth) {
+    MoveList list;
+    board.legalMoves(list);
+    uint64_t total = 0;
+    for (int i = 0; i < list.size; i++) {
+        board.make(list.moves[i]);
+        uint64_t n = board.perft(depth - 1);
+        board.unmake();
+        total += n;
+        std::cout << moveToUci(list.moves[i]) << ": " << n << "\n";
+    }
+    std::cout << "\nNodes searched: " << total << std::endl;
+}
+
 static void perftTest() {
     struct Case { const char* fen; int depth; uint64_t nodes; };
     static const Case cases[] = {
@@ -240,6 +259,11 @@ static void perftTest() {
         {"r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 4, 422333},
         {"rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 4, 2103487},
         {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 4, 3894594},
+        // Chess960 (counts from Stockfish). The last names its castling rooks by file, because
+        // each is the inner of two rooks on its side of the king.
+        {"bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w KQkq - 2 9", 5, 8146062},
+        {"1r1kbbnr/pp1ppppp/2p5/8/8/8/PPPPPPPP/RKRNBBNQ w Kq - 0 1", 5, 5378249},
+        {"1r2rk2/p3p2p/8/8/8/8/P3P2P/1R2RK2 w Ee - 0 1", 5, 5166692},
     };
     int failed = 0;
     for (const Case& c : cases) {
@@ -285,6 +309,9 @@ static void updateTest() {
         "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
         "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        // Chess960: queen-side castling swaps the king and rook; king-side castling moves the king 3 squares.
+        "2rk3r/pppppppp/8/8/8/8/PPPPPPPP/2RK3R w KQkq - 0 1",
+        "bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w KQkq - 2 9",
     };
     std::mt19937 rng(12345);
     int checks = 0, failed = 0;
@@ -433,6 +460,8 @@ int main() {
                       << "option name TimeOppPct type spin default 50 min 0 max 200\n"
                       << "option name TablebaseMinTime type spin default 1000 min 0 max 600000\n"
                       << "option name SyzygyPath type string default <empty>\n"
+                      << "option name UCI_Chess960 type check default false\n"
+                      << "option name UCI_Chess960 type check default false\n"
                       << "option name OwnBook type check default true\n"
                       << "option name Tablebase type check default true\n"
                       << "option name EvalFile type string default " << evalFile << "\n"
@@ -472,6 +501,10 @@ int main() {
             break;
         } else if (cmd == "tunables") { printTunables(false);
         } else if (cmd == "perfttest") { perftTest();
+        } else if (cmd == "divide") {
+            int depth = 1;
+            in >> depth;
+            divide(std::max(depth, 1));
         } else if (cmd == "evaltest") {
             std::string path = folder + "tests\\eval_vectors.txt";
             in >> path;

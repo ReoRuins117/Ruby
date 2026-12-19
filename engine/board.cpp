@@ -25,7 +25,7 @@ Bitboard bishop(int square, Bitboard occupied) { const Magic& m = bishopMagic[sq
 Bitboard rook(int square, Bitboard occupied) { const Magic& m = rookMagic[square]; return m.table[m.index(occupied)]; }
 }
 
-static int castleMask[64];
+bool chess960 = false;
 static uint64_t zPiece[13][64], zCastle[16], zEp[8], zSide;
 static const Bitboard RANK_1 = 0xFFULL;
 static const Bitboard FILE_A = 0x0101010101010101ULL;
@@ -110,13 +110,6 @@ struct TableSetup {
         initMagics(attacks::bishopMagic, attacks::bishopTable, bishopDirs, magicSeed);
         initMagics(attacks::rookMagic, attacks::rookTable, rookDirs, magicSeed);
 
-        for (int& m : castleMask) m = 15;
-        castleMask[0] = 15 & ~CASTLE_WQ;                  // a1
-        castleMask[7] = 15 & ~CASTLE_WK;                  // h1
-        castleMask[4] = 15 & ~(CASTLE_WK | CASTLE_WQ);    // e1
-        castleMask[56] = 15 & ~CASTLE_BQ;                 // a8
-        castleMask[63] = 15 & ~CASTLE_BK;                 // h8
-        castleMask[60] = 15 & ~(CASTLE_BK | CASTLE_BQ);   // e8
         uint64_t seed = 20240607;
         for (auto& row : zPiece) for (auto& z : row) z = nextRandom(seed);
         for (auto& z : zCastle) z = nextRandom(seed);
@@ -126,14 +119,25 @@ struct TableSetup {
 } tableSetup;
 }
 
-std::string moveToUci(Move m) {
+// kingTakesRook: write castling as the king moving to its rook's square (Chess960 style).
+static std::string writeMove(Move m, bool kingTakesRook) {
+    int to = isCastle(m) && kingTakesRook ? castleRookSquare(m) : toSq(m);
     std::string s;
     s += char('a' + (fromSq(m) & 7));
     s += char('1' + (fromSq(m) >> 3));
-    s += char('a' + (toSq(m) & 7));
-    s += char('1' + (toSq(m) >> 3));
+    s += char('a' + (to & 7));
+    s += char('1' + (to >> 3));
     if (promoOf(m)) s += " nbrq"[promoOf(m) - 1];
     return s;
+}
+
+std::string moveToUci(Move m) { return writeMove(m, chess960); }
+
+// The squares from a to b, both included, on one rank.
+static Bitboard rankSpan(int a, int b) {
+    Bitboard span = 0;
+    for (int s = a < b ? a : b; s <= (a < b ? b : a); s++) span |= bit(s);
+    return span;
 }
 
 // ---------------------------------------------------------------- setup
@@ -207,12 +211,39 @@ bool Board::setFen(const std::string& text) {
 
     side = turn == "w" ? WHITE : BLACK;
     if (side == BLACK) hash ^= zSide;
+    // Castling rights: K/Q mean the outermost rook on that side of the king (X-FEN), and a file
+    // letter names the rook (Shredder-FEN, which Chess960 GUIs send). Rights without a rook on the
+    // king's rank are dropped.
     castling = 0;
+    for (int i = 0; i < 4; i++) castleRook[i] = -1;
     for (char c : rights) {
-        if (c == 'K') castling |= CASTLE_WK;
-        if (c == 'Q') castling |= CASTLE_WQ;
-        if (c == 'k') castling |= CASTLE_BK;
-        if (c == 'q') castling |= CASTLE_BQ;
+        int color = c >= 'a' ? BLACK : WHITE, base = color == WHITE ? 0 : 56;
+        int kingFile = king[color] & 7, rook = makePiece(color, ROOK), upper = c >= 'a' ? c - 32 : c;
+        if ((king[color] & 56) != base) continue;
+        int rookSq = -1;
+        if (upper == 'K') {
+            for (int f = 7; f > kingFile && rookSq < 0; f--) if (squares[base + f] == rook) rookSq = base + f;
+        } else if (upper == 'Q') {
+            for (int f = 0; f < kingFile && rookSq < 0; f++) if (squares[base + f] == rook) rookSq = base + f;
+        } else if (upper >= 'A' && upper <= 'H' && upper - 'A' != kingFile && squares[base + upper - 'A'] == rook) {
+            rookSq = base + upper - 'A';
+        }
+        if (rookSq < 0) continue;
+        int index = color * 2 + ((rookSq & 7) > kingFile ? 0 : 1);
+        castling |= 1 << index;
+        castleRook[index] = int8_t(rookSq);
+    }
+    std::memset(castleMask, 15, sizeof(castleMask));
+    for (int i = 0; i < 4; i++) {
+        castleEmpty[i] = castleKingPath[i] = 0;
+        if (!(castling & (1 << i))) continue;
+        int color = i / 2, base = color == WHITE ? 0 : 56, kingSide = i % 2 == 0;
+        int kingFrom = king[color], rookFrom = castleRook[i];
+        int kingTo = base + (kingSide ? 6 : 2), rookTo = base + (kingSide ? 5 : 3);
+        castleMask[rookFrom] &= uint8_t(~(1 << i));
+        castleMask[kingFrom] &= uint8_t(~(3 << (color * 2)));
+        castleEmpty[i] = (rankSpan(kingFrom, kingTo) | rankSpan(rookFrom, rookTo)) & ~bit(kingFrom) & ~bit(rookFrom);
+        castleKingPath[i] = rankSpan(kingFrom, kingTo) & ~bit(kingFrom);
     }
     hash ^= zCastle[castling];
     ep = -1;
@@ -239,11 +270,18 @@ std::string Board::fen(bool withCounters) {
         if (rank) s += '/';
     }
     s += side == WHITE ? " w " : " b ";
+    // X-FEN: K/Q when the castling rook is the outermost one on its side of the king (always so
+    // in standard chess), otherwise the rook's file.
     std::string rights;
-    if (castling & CASTLE_WK) rights += 'K';
-    if (castling & CASTLE_WQ) rights += 'Q';
-    if (castling & CASTLE_BK) rights += 'k';
-    if (castling & CASTLE_BQ) rights += 'q';
+    for (int i = 0; i < 4; i++) {
+        if (!(castling & (1 << i))) continue;
+        int color = i / 2, rookSq = castleRook[i], step = i % 2 == 0 ? 1 : -1;
+        bool outermost = true;
+        for (int f = (rookSq & 7) + step; f >= 0 && f <= 7; f += step)
+            if (squares[(rookSq & 56) + f] == makePiece(color, ROOK)) outermost = false;
+        char letter = outermost ? (i % 2 == 0 ? 'K' : 'Q') : char('A' + (rookSq & 7));
+        rights += color == WHITE ? letter : char(letter + 32);
+    }
     s += rights.empty() ? "-" : rights;
 
     bool epLegal = false;
@@ -271,7 +309,7 @@ void Board::make(Move m) {
     Undo u;
     u.hash = hash;
     u.move = m;
-    u.captured = squares[to];
+    u.captured = isCastle(m) ? int8_t(EMPTY) : squares[to];
     u.castling = int8_t(castling);
     u.ep = int8_t(ep);
     u.halfmove = int16_t(halfmove);
@@ -289,18 +327,24 @@ void Board::make(Move m) {
     }
     pushAccumulator();
     tracking = true;
-    if (u.captured) {
-        remove(captureSquare);
-        halfmove = 0;
+    if (isCastle(m)) {
+        // Lift both pieces before placing either: in Chess960 the king may land on the rook's
+        // square or the rook on the king's.
+        int rookFrom = castleRookSquare(m), rookTo = (from & 56) + ((to & 7) == 6 ? 5 : 3);
+        int rook = squares[rookFrom];
+        remove(from);
+        remove(rookFrom);
+        put(to, piece);
+        put(rookTo, rook);
+    } else {
+        if (u.captured) {
+            remove(captureSquare);
+            halfmove = 0;
+        }
+        remove(from);
+        put(to, promo ? makePiece(side, promo) : piece);
     }
-    remove(from);
-    put(to, promo ? makePiece(side, promo) : piece);
-
-    if (type == KING) {
-        king[side] = to;
-        if (to - from == 2) { int rook = squares[to + 1]; remove(to + 1); put(to - 1, rook); }
-        if (from - to == 2) { int rook = squares[to - 2]; remove(to - 2); put(to + 1, rook); }
-    }
+    if (type == KING) king[side] = to;
     tracking = false;
     if (type == PAWN && std::abs(to - from) == 16) {
         ep = (from + to) / 2;
@@ -339,6 +383,18 @@ void Board::unmake() {
     };
 
     int from = fromSq(u.move), to = toSq(u.move);
+    if (isCastle(u.move)) {
+        int rookFrom = castleRookSquare(u.move), rookTo = (from & 56) + ((to & 7) == 6 ? 5 : 3);
+        int k = lift(to), rook = lift(rookTo);
+        drop(from, k);
+        drop(rookFrom, rook);
+        king[side] = from;
+        castling = u.castling;
+        ep = u.ep;
+        halfmove = u.halfmove;
+        hash = u.hash;
+        return;
+    }
     int piece = lift(to);
     if (promoOf(u.move)) piece = makePiece(side, PAWN);
     drop(from, piece);
@@ -348,11 +404,7 @@ void Board::unmake() {
         if (type == PAWN && to == u.ep) drop(to + (side == WHITE ? -8 : 8), u.captured);
         else drop(to, u.captured);
     }
-    if (type == KING) {
-        king[side] = from;
-        if (to - from == 2) drop(to + 1, lift(to - 1));
-        if (from - to == 2) drop(to - 2, lift(to + 1));
-    }
+    if (type == KING) king[side] = from;
     castling = u.castling;
     ep = u.ep;
     halfmove = u.halfmove;
@@ -409,7 +461,7 @@ Bitboard Board::attackersTo(int sq, Bitboard occ) const {
 // piece, and stops as soon as one side would rather not continue.
 bool Board::see(Move m, int threshold) const {
     int from = fromSq(m), to = toSq(m);
-    if (promoOf(m) || (to == ep && typeOf(squares[from]) == PAWN)) return threshold <= 0;
+    if (isCastle(m) || promoOf(m) || (to == ep && typeOf(squares[from]) == PAWN)) return threshold <= 0;
     int swap = SEE_VALUE[typeOf(squares[to])] - threshold;
     if (swap < 0) return false;
     swap = SEE_VALUE[typeOf(squares[from])] - swap;
@@ -511,16 +563,19 @@ void Board::generate(MoveList& list, bool capturesOnly) const {
     for (Bitboard t = attacks::king[k] & targets; t;) list.add(makeMove(k, popLsb(t)));
 
     if (capturesOnly) return;
-    int home = us == WHITE ? 4 : 60;                      // e1 or e8
-    int kingSide = us == WHITE ? CASTLE_WK : CASTLE_BK, queenSide = us == WHITE ? CASTLE_WQ : CASTLE_BQ;
-    if (k != home || !(castling & (kingSide | queenSide)) || attacked(home, them)) return;
-    int rook = makePiece(us, ROOK);
-    if ((castling & kingSide) && squares[home + 3] == rook && !squares[home + 1] && !squares[home + 2]
-        && !attacked(home + 1, them) && !attacked(home + 2, them))
-        list.add(makeMove(home, home + 2));
-    if ((castling & queenSide) && squares[home - 4] == rook && !squares[home - 1] && !squares[home - 2]
-        && !squares[home - 3] && !attacked(home - 1, them) && !attacked(home - 2, them))
-        list.add(makeMove(home, home - 2));
+    // Castling (standard or Chess960): the king lands on the g or c file and the rook beside it on
+    // the f or d file. Every square either passes over or lands on must be empty apart from those
+    // two pieces, and the king may not start on, cross or land on an attacked square. The landing
+    // square is checked again after the move, like every king move, which catches a line that the
+    // castling rook was blocking.
+    int ours = castling & (us == WHITE ? CASTLE_WK | CASTLE_WQ : CASTLE_BK | CASTLE_BQ);
+    if (!ours || attacked(k, them)) return;
+    for (int i = us * 2; i < us * 2 + 2; i++) {
+        if (!(ours & (1 << i)) || (occ & castleEmpty[i])) continue;
+        bool safe = true;
+        for (Bitboard path = castleKingPath[i]; path && safe;) safe = !attacked(popLsb(path), them);
+        if (safe) list.add(makeCastle(k, (k & 56) + (i % 2 == 0 ? 6 : 2), castleRook[i] & 7));
+    }
 }
 
 void Board::legalMoves(MoveList& list) {
@@ -538,6 +593,11 @@ bool Board::parseUci(const std::string& text, Move& out) {
     legalMoves(list);
     for (int i = 0; i < list.size; i++)
         if (moveToUci(list.moves[i]) == text) { out = list.moves[i]; return true; }
+    // Outside Chess960 mode, also take castling written king-takes-rook (e1h1), as some GUIs send
+    // it. That text is never an ordinary move, since a king can't take its own rook.
+    if (!chess960)
+        for (int i = 0; i < list.size; i++)
+            if (isCastle(list.moves[i]) && writeMove(list.moves[i], true) == text) { out = list.moves[i]; return true; }
     return false;
 }
 

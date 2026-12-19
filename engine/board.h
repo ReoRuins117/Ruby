@@ -31,13 +31,22 @@ Bitboard rook(int square, Bitboard occupied);
 inline Bitboard queen(int square, Bitboard occupied) { return bishop(square, occupied) | rook(square, occupied); }
 }
 
-// A move packs from (6 bits), to (6 bits) and promotion piece type (rest; 0 = none).
+// A move packs from (6 bits), to (6 bits) and promotion piece type (3 bits; 0 = none). Castling
+// sets the top bit instead: from is the king's square, to is where the king lands (g or c file)
+// and the three promotion bits hold the castling rook's file. In Chess960 the king can start
+// next to its landing square, so without the flag castling could look like an ordinary king step.
 using Move = uint16_t;
 const Move NO_MOVE = 0;
+const Move CASTLE_FLAG = 0x8000;
 inline Move makeMove(int from, int to, int promo = 0) { return Move(from | (to << 6) | (promo << 12)); }
+inline Move makeCastle(int from, int to, int rookFile) { return Move(from | (to << 6) | (rookFile << 12) | CASTLE_FLAG); }
 inline int fromSq(Move m) { return m & 63; }
 inline int toSq(Move m) { return (m >> 6) & 63; }
-inline int promoOf(Move m) { return m >> 12; }
+inline bool isCastle(Move m) { return m & CASTLE_FLAG; }
+inline int promoOf(Move m) { return m & CASTLE_FLAG ? 0 : m >> 12; }
+inline int castleRookSquare(Move m) { return (fromSq(m) & 56) | ((m >> 12) & 7); }
+// UCI_Chess960: castling is written king-takes-rook (e1h1) instead of by the king's landing square.
+extern bool chess960;
 std::string moveToUci(Move m);
 
 struct MoveList {
@@ -105,7 +114,10 @@ public:
     void generate(MoveList& list, bool capturesOnly = false) const;
     void legalMoves(MoveList& list);
     bool parseUci(const std::string& text, Move& out);
-    bool isCapture(Move m) const { return squares[toSq(m)] != EMPTY || (toSq(m) == ep && typeOf(squares[fromSq(m)]) == PAWN); }
+    // A castling king can land on its own rook's square (or stay put) in Chess960, so check the flag first.
+    bool isCapture(Move m) const {
+        return !isCastle(m) && (squares[toSq(m)] != EMPTY || (toSq(m) == ep && typeOf(squares[fromSq(m)]) == PAWN));
+    }
     // Static exchange evaluation: does this move win at least `threshold` centipawns once every
     // capture on its destination square has been played out?
     bool see(Move m, int threshold) const;
@@ -119,6 +131,12 @@ public:
     uint64_t perft(int depth);
 
 private:
+    // Castling, per right (index 0 = white king side, 1 = white queen side, 2 and 3 black): the
+    // rook's starting square, the squares that must be empty and the squares the king crosses,
+    // which must not be attacked. Set by setFen, since in Chess960 they depend on the start position.
+    int8_t castleRook[4];
+    Bitboard castleEmpty[4], castleKingPath[4];
+    uint8_t castleMask[64];                   // rights kept when a piece moves from or to each square
     std::vector<Undo> history;
     bool tracking = false;                    // record piece changes for the accumulator (inside make)
     void pushAccumulator();
