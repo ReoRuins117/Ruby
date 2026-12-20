@@ -53,4 +53,8 @@ struct Tunable {
 const Tunable* tunables(int& count);
 bool setTunable(const std::string& name, int value);   // false if there is no such tunable
 
+#ifdef CUTSTATS
+void printCutStats();            // move-ordering stats since the last call, then resets them
+#endif
+
 }  // namespace search
