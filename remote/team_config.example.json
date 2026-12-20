@@ -1,0 +1,19 @@
+{
+  "desktop_host": "",
+  "port": 47000,
+  "key": "make-up-a-long-random-key-and-use-the-same-one-on-both-computers",
+  "laptop": {
+    "engine": "../engine/ruby.exe",
+    "lan_margin_ms": 150,
+    "alive_timeout_ms": 1200,
+    "reconnect_every_s": 10,
+    "stop_wait_ms": 300
+  },
+  "desktop": {
+    "engine": "../engine/desktop_ruby.exe",
+    "threads": 0,
+    "hash_mb": 512,
+    "syzygy_path": "",
+    "max_games": 4
+  }
+}

@@ -24,3 +24,7 @@ __pycache__/
 config.json
 /engine/ruby_small_v*.bin
 /engine/ruby_v3ft.bin
+
+# More local backups of networks already in git's history
+/engine/ruby_small_before_*.bin
+/engine/ruby_v4_512.bin

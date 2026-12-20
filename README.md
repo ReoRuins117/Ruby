@@ -10,18 +10,22 @@ written in C++. It speaks UCI, so it works in chess GUIs and with lichess-bot.
 | `train.py` | Trains the network from shard folders and exports `ruby_small.bin` |
 | `convert_binpack.py` | Converts Stockfish `.binpack` training data into shards for `train.py` |
 | `Opening_Book.json` | Opening book, keyed by FEN |
+| `Opening_Book_clean.json` | The same book without the moves Stockfish says lose half a pawn or more |
+| `book/clean_book.py` | Makes `Opening_Book_clean.json` |
 | `engine/` | The C++ engine: board, move generation, search, NNUE evaluation, book, tablebase |
 | `engine/ruby_small.bin` | Trained weights |
 | `engine/build.bat` | Builds `ruby.exe` |
 | `engine/tests/elo_match.py` | Matches against Stockfish, and `--play` to play Ruby yourself |
 | `engine/tests/fast_sprt.py` | Tests one build against another with fastchess |
+| `engine/tests/spsa.py` | Tunes the search's numbers with fastchess |
 | `engine/tests/make_eval_vectors.py` | Makes `eval_vectors.txt` to check the C++ eval matches Python |
+| `remote/` | Lets a second computer think along with lichess-bot's Ruby (see `remote/README.md`) |
 
 The training data is not included.
 
 ## Network
 
-The current network (v3) has 8 king buckets: each side's own king position picks one of 8 sets
+The current network (v5) has 8 king buckets: each side's own king position picks one of 8 sets
 of 768 inputs (piece and square), 6144 in all. The board is mirrored left-right when that king is
 on files e-h. They feed a 512-wide feature layer, used once from the side to move's view and once
 from the opponent's. The two halves are joined (1024) and go through 32 -> 32 -> 1, with clipped
@@ -29,9 +33,14 @@ ReLU throughout. The output is in units of 400 centipawns. The weights are store
 the file format (version 1 without buckets, version 2 with) is documented at the top of
 `train.py`. The engine reads both versions.
 
-v3 was trained on Stockfish training data (Leela games rescored by Stockfish) and beat the
-previous 256-wide network by about 26 Elo in an SPRT at 8+0.08. The current file is v3 fine-tuned
-for 6 more passes at a lower learning rate, which beat v3 by about 19 Elo in the same test.
+All the networks since v3 have this shape. Each step was measured with an SPRT at 8+0.08:
+
+| Network | Training | Gain |
+|---|---|---|
+| v3 | Stockfish training data (Leela games rescored by Stockfish) | about 26 Elo over the previous 256-wide network |
+| v3, fine-tuned | 6 more passes at a lower learning rate | about 19 Elo |
+| v4 | From scratch on 889M positions, about 3 times as much distinct data | about 57 Elo |
+| v5 | v4 fine-tuned with positions from Ruby's own games, scored by Stockfish | about 27 Elo |
 
 ## Search
 
@@ -41,15 +50,30 @@ positions have been on a principal variation, and those are reduced less.
 
 - Pruning: razoring, reverse futility pruning, null-move pruning, ProbCut, futility and late move
   pruning, history pruning and SEE pruning of quiet moves and captures.
-- Extensions and reductions: check extensions, singular extensions (with double extensions and
-  multi-cut), late move reductions guided by history, and internal iterative reductions.
+- Extensions and reductions: check extensions, singular extensions (with double and negative
+  extensions and multi-cut), late move reductions guided by history, with a deeper or shallower
+  re-search depending on the score, and internal iterative reductions.
 - Move ordering: hash move, SEE-split captures with capture history, killers, countermoves, and
-  quiet history with continuation history from one and two plies back. Cutoffs that win by a
-  wide margin update the history more.
+  quiet history (kept separately for squares the opponent attacks) with continuation history from
+  one, two and four plies back. Cutoffs that win by a wide margin update the history more.
+- Static eval: the network's, corrected by how far off searches have found it in positions with
+  the same pawns, plus a small bonus for Ruby's side once few enough pieces are left for the
+  tablebases.
 - Quiescence search of captures, with delta pruning and SEE.
 
 Ruby picks opening moves from `Opening_Book.json` and looks up endgames of 7 pieces or fewer in
-the Lichess Syzygy tablebase API (`tablebase.lichess.ovh`) when it has enough time.
+the Lichess Syzygy tablebase API (`tablebase.lichess.ovh`) when it has enough time. With
+`SyzygyPath` set, it uses local Syzygy tables first.
+
+The book counts what people played, so some popular moves in it are mistakes.
+`Opening_Book_clean.json` leaves out every move Ruby could pick that Stockfish says loses 50
+centipawns or more; set `BookFile` to use it. After changing `Opening_Book.json`, make it again with:
+
+```
+python book/clean_book.py --stockfish path/to/stockfish.exe
+```
+
+Ruby also plays Chess960 (`UCI_Chess960`), without the opening book.
 
 ## Building
 
@@ -85,7 +109,8 @@ options.
 
 | Command | Checks |
 |---|---|
-| `perfttest` | Move generation against known perft counts |
+| `perfttest` | Move generation against known perft counts, Chess960 included |
+| `divide <depth>` | Perft of the current position, split by first move |
 | `evaltest` | The C++ eval against `tests/eval_vectors.txt` |
 | `updatetest` | Move-by-move eval updates against evals calculated from scratch |
 | `evalspeed [noeval]` | Times evals along a fixed random walk of moves, to compare networks |
@@ -133,8 +158,17 @@ runs out partway through a depth, Ruby plays the better move that depth has alre
 | Option | Default | Meaning |
 |---|---|---|
 | `Hash` | 16 | Transposition table size in MB |
-| `OwnBook` | true | Use `Opening_Book.json` |
+| `Threads` | 1 | Search threads |
+| `Ponder` | false | Tells the GUI that Ruby can think on the opponent's time |
+| `MoveOverhead` | 50 | Milliseconds held back from the clock on every move |
+| `MoveLag` | 0 | Milliseconds lost per move that thinking faster can't avoid (about 200 on Lichess), budgeted for the moves still to come |
+| `TimeMoves` | 35 | How many more moves to plan the clock for |
+| `TimeOppPct` | 50 | How much a clock lead or deficit against the opponent changes the time spent |
+| `UCI_Chess960` | false | Chess960 rules, with castling written as king takes rook |
+| `OwnBook` | true | Use the opening book |
 | `Tablebase` | true | Use the Lichess tablebase API |
+| `TablebaseMinTime` | 1000 | Only ask the API with more than this many milliseconds left |
+| `SyzygyPath` | none | Folder of local Syzygy tables |
 | `EvalFile` | `ruby_small.bin` next to `ruby.exe` | Weights file |
 | `BookFile` | `Opening_Book.json` one folder above `ruby.exe` | Book file |
 | `Level` | `uncle_sam` | Playing strength (see below) |
